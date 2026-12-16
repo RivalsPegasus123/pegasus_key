@@ -146,53 +146,26 @@ local function attachBehindUiVisuals(containerFrame, bgSheetAsset, iconAsset, fr
 	bgHolder.ZIndex = 0
 	bgHolder.Parent = containerFrame
 
-	local grad = Instance.new("UIGradient")
-	grad.Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, Color3.fromRGB(16, 22, 46)),
-		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(28, 36, 72)),
-		ColorSequenceKeypoint.new(1, Color3.fromRGB(12, 16, 32)),
-	})
-	grad.Rotation = 35
-	grad.Parent = bgHolder
-
-	task.spawn(function()
-		local rot = 35
-		while grad and grad.Parent do
-			rot = (rot + 0.6) % 360
-			grad.Rotation = rot
-			task.wait(0.05)
-		end
-	end)
-
-	local primaryAsset = bgSheetAsset or iconAsset
-	if primaryAsset then
+	if bgSheetAsset then
 		local gifImg = Instance.new("ImageLabel")
 		gifImg.Name = "PegasusGifBackground"
 		gifImg.Size = UDim2.fromScale(1, 1)
 		gifImg.BackgroundTransparency = 1
-		gifImg.Image = primaryAsset
-		gifImg.ImageTransparency = bgSheetAsset and 0.25 or 0.55
-		gifImg.ScaleType = bgSheetAsset and Enum.ScaleType.Stretch or Enum.ScaleType.Crop
+		gifImg.Image = bgSheetAsset
+		gifImg.ImageTransparency = 0.28
+		gifImg.ScaleType = Enum.ScaleType.Stretch
 		gifImg.ZIndex = 0
 		gifImg.Parent = bgHolder
 
+		-- 通常のGIF/画像ファイルはImageRectで切り抜くと空白になることがあるため、
+		-- 実際に横長スプライトシート（幅 >= frameWidth * totalFrames）の時だけ切り抜きアニメを適用
 		task.spawn(function()
 			local t0 = os.clock()
-			while gifImg and gifImg.Parent and gifImg.IsLoaded == false and (os.clock() - t0) < 2.0 do
+			while gifImg and gifImg.Parent and gifImg.IsLoaded == false and (os.clock() - t0) < 2.5 do
 				task.wait(0.05)
 			end
-			if gifImg and gifImg.Parent and gifImg.IsLoaded == false then
-				if iconAsset and gifImg.Image ~= iconAsset then
-					gifImg.Image = iconAsset
-					gifImg.ImageTransparency = 0.55
-					gifImg.ScaleType = Enum.ScaleType.Crop
-				else
-					gifImg.Visible = false
-				end
-			end
-
 			local texSize = gifImg and gifImg.ImageRectSize
-			if gifImg and gifImg.Parent and gifImg.Visible and typeof(texSize) == "Vector2"
+			if gifImg and gifImg.Parent and typeof(texSize) == "Vector2"
 				and texSize.X >= (frameWidth * math.max(1, totalFrames)) and texSize.Y >= frameHeight then
 				gifImg.ImageRectSize = Vector2.new(frameWidth, frameHeight)
 				local idx = 0
@@ -201,7 +174,7 @@ local function attachBehindUiVisuals(containerFrame, bgSheetAsset, iconAsset, fr
 					idx = (idx + 1) % totalFrames
 					task.wait(0.11)
 				end
-			elseif gifImg and gifImg.Parent and gifImg.Visible then
+			elseif gifImg and gifImg.Parent then
 				gifImg.ImageRectSize = Vector2.zero
 				gifImg.ImageRectOffset = Vector2.zero
 				local phase = 0
@@ -237,6 +210,7 @@ local function attachBehindUiVisuals(containerFrame, bgSheetAsset, iconAsset, fr
 		iconImg.Parent = bgHolder
 	end
 end
+
 local function runKeySystem()
 	local HttpService = game:GetService("HttpService")
 	local Players = game:GetService("Players")
@@ -1201,13 +1175,6 @@ getgenv().ESPInfoEnabled = true
 getgenv().GunModEnabled = false
 getgenv().GunNoRecoil = true
 getgenv().GunNoSpread = true
-getgenv().GunSpreadReduction = 100
-getgenv().GunRecoilReduction = 100
-getgenv().GunRapidFireEnabled = false
-getgenv().GunFireRateMultiplier = 2.0
-getgenv().GunMinCooldown = 0.02
-getgenv().GunFastMeleeEnabled = false
-getgenv().GunMeleeSpeedMultiplier = 2.0
 getgenv().GunInstantCooldown = true
 getgenv().GunFastBullet = true
 getgenv().GunBulletSpeed = 99999999
@@ -2504,120 +2471,6 @@ local function runGunModsSweep()
 				end
 			end
 		end)
-	end
-end
-
-
--- 自由度拡張：Spread軽減率・Recoil軽減率・連射倍率・近接速度倍率を反映するヘルパー
-local FLEX_SPREAD_KEYS = { "ShootSpread", "QuickShotSpread", "ShootSpreadPerVelocityUnit", "ShootSpreadPerVelocityLimit" }
-local FLEX_COOLDOWN_KEYS = { "ShootCooldown", "BurstCooldown", "QuickShotCooldown" }
-local FLEX_MELEE_KEYS = { "AttackCooldown", "BurstCooldown" }
-local flexOriginalTableValues = setmetatable({}, { __mode = "k" })
-
-local function getFlexSpreadFactor()
-	if not getgenv().GunNoSpread then
-		return 1.0
-	end
-	local pct = math.clamp(tonumber(getgenv().GunSpreadReduction) or 100, 0, 100)
-	return math.clamp(1 - (pct / 100), 0, 1)
-end
-
-local function getFlexRecoilFactor()
-	if not getgenv().GunNoRecoil then
-		return 1.0
-	end
-	local pct = math.clamp(tonumber(getgenv().GunRecoilReduction) or 100, 0, 100)
-	return math.clamp(1 - (pct / 100), 0, 1)
-end
-
-local function applyFlexibleWeaponTuningToTable(tbl)
-	if type(tbl) ~= "table" then
-		return
-	end
-	if not flexOriginalTableValues[tbl] then
-		flexOriginalTableValues[tbl] = {}
-	end
-	local orig = flexOriginalTableValues[tbl]
-
-	local spreadFactor = getFlexSpreadFactor()
-	local recoilFactor = getFlexRecoilFactor()
-	local rapidEnabled = getgenv().GunRapidFireEnabled == true
-	local fireMult = math.max(0.1, tonumber(getgenv().GunFireRateMultiplier) or 2.0)
-	local minCd = math.max(0.001, tonumber(getgenv().GunMinCooldown) or 0.02)
-	local meleeEnabled = getgenv().GunFastMeleeEnabled == true
-	local meleeMult = math.max(0.1, tonumber(getgenv().GunMeleeSpeedMultiplier) or 2.0)
-
-	if type(tbl.Info) == "table" then
-		local info = tbl.Info
-		if not orig.Info then orig.Info = {} end
-
-		for _, k in ipairs(FLEX_SPREAD_KEYS) do
-			if type(info[k]) == "number" then
-				if orig.Info[k] == nil then orig.Info[k] = info[k] end
-				info[k] = orig.Info[k] * spreadFactor
-			end
-		end
-
-		if rapidEnabled and info.MaxAmmo ~= nil then
-			for _, k in ipairs(FLEX_COOLDOWN_KEYS) do
-				if type(info[k]) == "number" and orig.Info[k] == nil then
-					orig.Info[k] = info[k]
-				end
-				if type(orig.Info[k]) == "number" and orig.Info[k] > 0 then
-					info[k] = math.max(orig.Info[k] / fireMult, minCd)
-				end
-			end
-		elseif meleeEnabled and type(info.AttackCooldown) == "number" then
-			for _, k in ipairs(FLEX_MELEE_KEYS) do
-				if type(info[k]) == "number" and orig.Info[k] == nil then
-					orig.Info[k] = info[k]
-				end
-				if type(orig.Info[k]) == "number" and orig.Info[k] > 0 then
-					info[k] = math.max(orig.Info[k] / meleeMult, minCd)
-				end
-			end
-		end
-	end
-
-	if type(tbl._Recoil) == "function" and not orig._Recoil then
-		local rawRecoil = tbl._Recoil
-		orig._Recoil = rawRecoil
-		tbl._Recoil = function(self, ...)
-			local rFactor = getFlexRecoilFactor()
-			if rFactor <= 0.001 then
-				return
-			end
-			return rawRecoil(self, ...)
-		end
-	end
-	_ = recoilFactor
-end
-
-local function updateFlexibleEquippedWeapon()
-	if not isMatchActive() then
-		return
-	end
-	local char = LocalPlayer.Character
-	if not char then
-		return
-	end
-	for _, child in ipairs(char:GetChildren()) do
-		if child:IsA("Tool") then
-			if getgenv().GunNoSpread then
-				local pct = math.clamp(tonumber(getgenv().GunSpreadReduction) or 100, 0, 100)
-				local factor = 1 - (pct / 100)
-				for _, attr in ipairs({ "Spread", "ShootSpread" }) do
-					local baseAttr = child:GetAttribute("_Orig" .. attr)
-					if baseAttr == nil and child:GetAttribute(attr) ~= nil then
-						baseAttr = child:GetAttribute(attr)
-						pcall(function() child:SetAttribute("_Orig" .. attr, baseAttr) end)
-					end
-					if type(baseAttr) == "number" then
-						pcall(function() child:SetAttribute(attr, baseAttr * factor) end)
-					end
-				end
-			end
-		end
 	end
 end
 
@@ -5534,63 +5387,6 @@ GunSec:AddToggle({
 	Default = true,
 	Callback = function(val) getgenv().GunNoSpread = val end,
 })
-GunSec:AddSlider({
-	Name = "Spread Reduction (%)",
-	Flag = "GunSpreadReduction",
-	Min = 0,
-	Max = 100,
-	Default = 100,
-	Increment = 5,
-	Callback = function(val) getgenv().GunSpreadReduction = val end,
-})
-GunSec:AddSlider({
-	Name = "Recoil Reduction (%)",
-	Flag = "GunRecoilReduction",
-	Min = 0,
-	Max = 100,
-	Default = 100,
-	Increment = 5,
-	Callback = function(val) getgenv().GunRecoilReduction = val end,
-})
-GunSec:AddToggle({
-	Name = "Rapid Fire (Multiplier)",
-	Flag = "GunRapidFireEnabled",
-	Default = false,
-	Callback = function(val) getgenv().GunRapidFireEnabled = val end,
-})
-GunSec:AddSlider({
-	Name = "Fire Rate Multiplier",
-	Flag = "GunFireRateMultiplier",
-	Min = 1.0,
-	Max = 8.0,
-	Default = 2.0,
-	Increment = 0.2,
-	Callback = function(val) getgenv().GunFireRateMultiplier = val end,
-})
-GunSec:AddSlider({
-	Name = "Min Action Cooldown (s)",
-	Flag = "GunMinCooldown",
-	Min = 0.005,
-	Max = 0.25,
-	Default = 0.02,
-	Increment = 0.005,
-	Callback = function(val) getgenv().GunMinCooldown = val end,
-})
-GunSec:AddToggle({
-	Name = "Fast Melee Mod",
-	Flag = "GunFastMeleeEnabled",
-	Default = false,
-	Callback = function(val) getgenv().GunFastMeleeEnabled = val end,
-})
-GunSec:AddSlider({
-	Name = "Melee Speed Multiplier",
-	Flag = "GunMeleeSpeedMultiplier",
-	Min = 1.0,
-	Max = 6.0,
-	Default = 2.0,
-	Increment = 0.2,
-	Callback = function(val) getgenv().GunMeleeSpeedMultiplier = val end,
-})
 GunSec:AddToggle({
 	Name = "No Cooldown / Fast Fire",
 	Flag = "NoCooldown",
@@ -6944,7 +6740,6 @@ RunService.RenderStepped:Connect(function(dt)
 	updateFovCircle()
 	updateAirplaneMode()
 	updateHeadSizeExpand()
-	if type(updateFlexibleEquippedWeapon) == "function" then pcall(updateFlexibleEquippedWeapon) end
 
 	local nowClock = os.clock()
 	local inMatch = isMatchActive()
