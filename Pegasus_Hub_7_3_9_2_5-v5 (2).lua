@@ -84,6 +84,15 @@ local function loadPegasusVisualAssets()
 		or (type(getasset) == "function" and getasset)
 
 	local function resolveLocalOrUrl(url, localPath)
+		local candidatePaths = {}
+		if type(localPath) == "string" and localPath ~= "" then
+			table.insert(candidatePaths, localPath)
+			if not localPath:match("%.[%w]+$") then
+				table.insert(candidatePaths, localPath .. ".png")
+				table.insert(candidatePaths, localPath .. ".gif")
+			end
+		end
+
 		if type(url) == "string" and url ~= "" then
 			if url:match("^rbxassetid://") or url:match("^rbxasset://") or url:match("^http[s]?://www%.roblox%.com/asset/%?id=") then
 				return url
@@ -91,23 +100,32 @@ local function loadPegasusVisualAssets()
 			if url:match("^%d+$") then
 				return "rbxassetid://" .. url
 			end
-			local okHttp, data = pcall(function() return game:HttpGet(url, true) end)
+			local okHttp, data = pcall(function()
+				if type(game.HttpGetAsync) == "function" then
+					return game:HttpGetAsync(url)
+				end
+				return game:HttpGet(url, true)
+			end)
 			if not okHttp or type(data) ~= "string" then
 				okHttp, data = pcall(function() return game:HttpGet(url) end)
 			end
 			local hasValidRemote = okHttp and type(data) == "string" and #data > 100
 				and not data:match("^%s*<!DOCTYPE") and not data:match("^%s*<html")
 			if type(writefile) == "function" and hasValidRemote then
-				pcall(function() writefile(localPath, data) end)
+				for _, p in ipairs(candidatePaths) do
+					pcall(function() writefile(p, data) end)
+				end
 			end
 		end
 
-		if type(getAsset) == "function" and type(isfile) == "function" and type(localPath) == "string" and localPath ~= "" then
-			local okFile, exists = pcall(function() return isfile(localPath) end)
-			if okFile and exists then
-				local okAsset, assetId = pcall(function() return getAsset(localPath) end)
-				if okAsset and type(assetId) == "string" and assetId ~= "" then
-					return assetId
+		if type(getAsset) == "function" and type(isfile) == "function" then
+			for _, p in ipairs(candidatePaths) do
+				local okFile, exists = pcall(function() return isfile(p) end)
+				if okFile and exists then
+					local okAsset, assetId = pcall(function() return getAsset(p) end)
+					if okAsset and type(assetId) == "string" and assetId ~= "" then
+						return assetId
+					end
 				end
 			end
 		end
@@ -136,17 +154,37 @@ local function attachBehindUiVisuals(containerFrame, bgSheetAsset, iconAsset, fr
 		gifImg.Image = bgSheetAsset
 		gifImg.ImageTransparency = 0.28
 		gifImg.ScaleType = Enum.ScaleType.Stretch
-		gifImg.ImageRectSize = Vector2.new(frameWidth, frameHeight)
-		gifImg.ImageRectOffset = Vector2.new(0, 0)
 		gifImg.ZIndex = 0
 		gifImg.Parent = bgHolder
 
+		-- 通常のGIF/画像ファイルはImageRectで切り抜くと空白になることがあるため、
+		-- 実際に横長スプライトシート（幅 >= frameWidth * totalFrames）の時だけ切り抜きアニメを適用
 		task.spawn(function()
-			local idx = 0
-			while gifImg and gifImg.Parent do
-				gifImg.ImageRectOffset = Vector2.new(idx * frameWidth, 0)
-				idx = (idx + 1) % totalFrames
-				task.wait(0.11)
+			local t0 = os.clock()
+			while gifImg and gifImg.Parent and gifImg.IsLoaded == false and (os.clock() - t0) < 2.5 do
+				task.wait(0.05)
+			end
+			local texSize = gifImg and gifImg.ImageRectSize
+			if gifImg and gifImg.Parent and typeof(texSize) == "Vector2"
+				and texSize.X >= (frameWidth * math.max(1, totalFrames)) and texSize.Y >= frameHeight then
+				gifImg.ImageRectSize = Vector2.new(frameWidth, frameHeight)
+				local idx = 0
+				while gifImg and gifImg.Parent do
+					gifImg.ImageRectOffset = Vector2.new(idx * frameWidth, 0)
+					idx = (idx + 1) % totalFrames
+					task.wait(0.11)
+				end
+			elseif gifImg and gifImg.Parent then
+				gifImg.ImageRectSize = Vector2.zero
+				gifImg.ImageRectOffset = Vector2.zero
+				local phase = 0
+				while gifImg and gifImg.Parent do
+					phase += 0.08
+					local drift = math.sin(phase) * 0.03
+					gifImg.Size = UDim2.new(1.06, 0, 1.06, 0)
+					gifImg.Position = UDim2.fromScale(-0.03 + drift, -0.03)
+					task.wait(0.05)
+				end
 			end
 		end)
 	end
