@@ -530,13 +530,13 @@ _V.MATCH_CONFIG = {
 	LobbyTeamKeywords = { "lobby", "waiting", "spectator", "menu", "idle" },
 	FriendlyTeamKeywords = {},
 	MaxLobbyY = math.huge,
-	AutoFarmMinRadius = 4.5,
-	AutoFarmMaxRadius = 9,
-	AutoFarmMinYOffset = 1.5,
-	AutoFarmMaxYOffset = 6.5,
-	UnderBackYOffset = 4.5,
-	UnderBackBackOffset = 3.5,
-	WallPadding = 2.5,
+	AutoFarmMinRadius = 2.8,
+	AutoFarmMaxRadius = 7.5,
+	AutoFarmMinYOffset = 0.8,
+	AutoFarmMaxYOffset = 4.5,
+	UnderBackYOffset = 4.0,
+	UnderBackBackOffset = 3.2,
+	WallPadding = 1.8,
 	EnemyShotDetectRadius = 18,
 }
 
@@ -1266,19 +1266,29 @@ getgenv().AntiEnemyFarmSpeedThreshold = 135
 -- オートファーム1（安定ループ＆落下・奈落・死体追従防止強化）
 getgenv().AutoFarmEnabled = false
 getgenv().AutoFarmReturnEnabled = true
-getgenv().AutoFarmStayTime = 0.14
-getgenv().AutoFarmLoopInterval = 0.03
+getgenv().AutoFarmStayTime = 0.08
+getgenv().AutoFarmLoopInterval = 0.01
 getgenv().AutoFarmMaxRadius = _V.MATCH_CONFIG.AutoFarmMaxRadius
 getgenv().AutoFarmHighLockOnClick = false
 getgenv().AutoFarmHighYOffset = 8
 getgenv().AutoFarmAutoFire = true
-getgenv().AutoFarmFireDelay = 0.06
-getgenv().AutoFarmLeadFactor = 0.14
+getgenv().AutoFarmFireDelay = 0.025
+getgenv().AutoFarmLeadFactor = 0.18
 getgenv().AutoFarmLowHpEvade = true
 getgenv().AutoFarmRetreatHp = 30
 getgenv().AutoFarmPrioritizeLowHp = true
 getgenv().AutoFarmAntiFallGuard = true
 getgenv().AutoFarmAntiVoidKill = true
+
+-- Void Spam（敵を奈落／下方向へ連続テレポートさせる機能）
+getgenv().VoidSpamEnabled = false
+getgenv().VoidSpamMinBelow = 18
+getgenv().VoidSpamMaxBelow = 45
+getgenv().VoidSpamMinOffset = 2.0
+getgenv().VoidSpamMaxOffset = 10.0
+getgenv().VoidSpamChangeRate = 0.06
+getgenv().VoidSpamDelay = 0.04
+getgenv().VoidSpamRandomDelay = true
 
 -- オートファーム2（右クリック押下中：真下＋少し後ろ＆常時相手向き＆同時発砲）
 getgenv().UnderBackHoldEnabled = false
@@ -1303,7 +1313,7 @@ getgenv().AutoLoadConfig = true
 getgenv().GhostBodyFarmEnabled = false
 getgenv().GhostShowDecoy = true
 getgenv().GhostAutoFire = true
-getgenv().GhostFireDelay = 0.08
+getgenv().GhostFireDelay = 0.05
 getgenv().GhostRadius = 7
 getgenv().GhostYOffset = 2
 
@@ -1457,8 +1467,6 @@ _FN.refreshGameControllers = function()
 		if type(mc) == "table" then GameRefs.MechanicsController = mc end
 		local fc = _FN.safeRequire(controllers:FindFirstChild("FighterController"))
 		if type(fc) == "table" then GameRefs.FighterController = fc end
-		local pd = _FN.safeRequire(controllers:FindFirstChild("PlayerDataController"))
-		if type(pd) == "table" then GameRefs.PlayerDataController = pd end
 	end
 	if playerModules then
 		local itemTypes = playerModules:FindFirstChild("ItemTypes")
@@ -1474,7 +1482,7 @@ _FN.refreshGameControllers = function()
 		if type(cvm) == "table" then GameRefs.ClientViewModelModule = cvm end
 
 		local fiFolder = cfFolder and cfFolder:FindFirstChild("FighterInterface")
-		local flMod = _FN.safeRequire(fiFolder and fiFolder:FindFirstChild("Flashed"))
+		local flMod = fiFolder and fiFolder:FindFirstChild("Flashed")
 		if type(flMod) == "table" then GameRefs.FlashModule = flMod end
 
 		local comps = playerModules:FindFirstChild("GameComponents")
@@ -1609,7 +1617,6 @@ _FN.applySpreadAndRecoilToWeaponObj = function(item)
 		end
 	end
 
-	-- _Recoil 関数のフック／復元（test.txt方式）
 	local noRecoilFnActive = (getgenv().GunModEnabled and getgenv().GunNoRecoil and (tonumber(getgenv().GunRecoilMultiplier) or 0) <= 0.05)
 	if noRecoilFnActive and type(item._Recoil) == "function" then
 		if not GameRefs.OrigRecoilFn[item] then
@@ -3494,7 +3501,7 @@ _FN.triggerPrimaryFire = function()
 		local cy = cam and (cam.ViewportSize.Y * 0.5) or 300
 		pcall(function()
 			VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, true, game, 0)
-			task.delay(0.02, function()
+			task.delay(0.015, function()
 				pcall(function()
 					VirtualInputManager:SendMouseButtonEvent(cx, cy, 0, false, game, 0)
 				end)
@@ -3899,6 +3906,83 @@ Players.PlayerAdded:Connect(function(plr)
 	end)
 end)
 
+_V.lastVoidSpamTick = 0
+_V.voidSpamTargetIdx = 1
+
+_FN.getVoidSpamCandidates = function()
+	local list = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if _FN.isEnemy(plr) and _FN.isAlive(plr) then
+			local _, tHrp = getCharacterParts(plr)
+			if tHrp and tHrp.Position.Y > -40 then
+				table.insert(list, { plr = plr, char = plr.Character, hrp = tHrp })
+			end
+		end
+	end
+	return list
+end
+
+_FN.updateVoidSpam = function()
+	if not getgenv().VoidSpamEnabled or not _V.isMatchActive() then
+		return
+	end
+	if getgenv().LobbySafeGuardEnabled ~= false and _FN.isInSpawnGracePeriod() then
+		return
+	end
+
+	local now = os.clock()
+	local baseDelay = math.max(0.01, tonumber(getgenv().VoidSpamDelay) or 0.04)
+	local actualDelay = baseDelay
+	if getgenv().VoidSpamRandomDelay then
+		actualDelay = math.max(0.01, baseDelay * (0.5 + math.random() * 1.1))
+	end
+	if now - _V.lastVoidSpamTick < actualDelay then
+		return
+	end
+	_V.lastVoidSpamTick = now
+
+	local candidates = _FN.getVoidSpamCandidates()
+	if #candidates == 0 then
+		return
+	end
+
+	local changeRate = math.clamp(tonumber(getgenv().VoidSpamChangeRate) or 0.06, 0.01, 1.0)
+	if math.random() <= changeRate or _V.voidSpamTargetIdx > #candidates then
+		_V.voidSpamTargetIdx = math.random(1, #candidates)
+	end
+
+	local entry = candidates[_V.voidSpamTargetIdx]
+	if not entry or not entry.hrp or not entry.hrp.Parent then
+		return
+	end
+
+	local minBelow = tonumber(getgenv().VoidSpamMinBelow) or 18
+	local maxBelow = math.max(minBelow + 1, tonumber(getgenv().VoidSpamMaxBelow) or 45)
+	local dropDist = minBelow + math.random() * (maxBelow - minBelow)
+
+	local minOff = tonumber(getgenv().VoidSpamMinOffset) or 2.0
+	local maxOff = math.max(minOff + 0.5, tonumber(getgenv().VoidSpamMaxOffset) or 10.0)
+	local horizDist = minOff + math.random() * (maxOff - minOff)
+	local ang = math.random() * math.pi * 2
+
+	local targetBase = entry.hrp.Position
+	local destPos = Vector3.new(
+		targetBase.X + math.cos(ang) * horizDist,
+		targetBase.Y - dropDist,
+		targetBase.Z + math.sin(ang) * horizDist
+	)
+
+	pcall(function()
+		if type(sethiddenproperty) == "function" then
+			sethiddenproperty(entry.hrp, "NetworkIsSleeping", false)
+		end
+		entry.hrp.Anchored = false
+		entry.hrp.CanCollide = false
+		entry.hrp.AssemblyLinearVelocity = Vector3.new(0, -180, 0)
+		entry.hrp.CFrame = CFrame.new(destPos)
+	end)
+end
+
 _FN.getNearestEnemyPlayer = function()
 	local _, myHrp = getCharacterParts(LocalPlayer)
 	if not myHrp then
@@ -3958,7 +4042,7 @@ _FN.getSafeNearPosition = function(targetChar, targetHrp, randomOffset)
 	local delta = desiredPos - origin
 
 	if delta.Magnitude <= 0.01 then
-		return origin + Vector3.new(0, 3.5, 0)
+		return origin + Vector3.new(0, 3.0, 0)
 	end
 
 	local params = RaycastParams.new()
@@ -3970,7 +4054,7 @@ _FN.getSafeNearPosition = function(targetChar, targetHrp, randomOffset)
 	local safePos = desiredPos
 	if wallHit then
 		local hitDist = (wallHit.Position - origin).Magnitude
-		local clampedDist = math.max(1.5, hitDist - _V.MATCH_CONFIG.WallPadding)
+		local clampedDist = math.max(1.2, hitDist - _V.MATCH_CONFIG.WallPadding)
 		safePos = origin + delta.Unit * clampedDist
 	end
 
@@ -3978,21 +4062,21 @@ _FN.getSafeNearPosition = function(targetChar, targetHrp, randomOffset)
 	local floorHit = Workspace:Raycast(floorOrigin, Vector3.new(0, -10, 0), params)
 	if floorHit then
 		if _FN.isHazardInstance(floorHit.Instance) then
-			safePos = Vector3.new(origin.X, math.max(origin.Y + 4.0, safePos.Y + 4.0), origin.Z)
+			safePos = Vector3.new(origin.X, math.max(origin.Y + 3.5, safePos.Y + 3.5), origin.Z)
 		else
-			local minStandY = floorHit.Position.Y + 3.2
+			local minStandY = floorHit.Position.Y + 2.8
 			if safePos.Y < minStandY then
 				safePos = Vector3.new(safePos.X, minStandY, safePos.Z)
 			end
 		end
 	else
-		if safePos.Y < origin.Y + 1.5 then
-			safePos = Vector3.new(safePos.X, origin.Y + 3.5, safePos.Z)
+		if safePos.Y < origin.Y + 1.0 then
+			safePos = Vector3.new(safePos.X, origin.Y + 2.8, safePos.Z)
 		end
 	end
 
 	if _FN.isPositionNearHazard(safePos, 7.5) then
-		local fallback = _V.lastKnownSafeFloorPos or (origin + Vector3.new(0, 5.5, 0))
+		local fallback = _V.lastKnownSafeFloorPos or (origin + Vector3.new(0, 5.0, 0))
 		safePos = Vector3.new(fallback.X, math.max(fallback.Y + 2.0, origin.Y + 2.5), fallback.Z)
 	end
 
@@ -4000,7 +4084,7 @@ _FN.getSafeNearPosition = function(targetChar, targetHrp, randomOffset)
 end
 
 _FN.findSafeFarmPosition = function(targetChar, targetHrp, preferredOffset)
-	local baseOffset = preferredOffset or Vector3.new(0, 3.5, -6)
+	local baseOffset = preferredOffset or Vector3.new(0, 2.8, -5)
 	return _FN.getSafeNearPosition(targetChar, targetHrp, baseOffset)
 end
 
@@ -4071,11 +4155,12 @@ _FN.updateUnderBackHold = function()
 
 			local deflecting = getgenv().AntiDeflectEnabled and _FN.isEnemyDeflecting(tChar)
 			if getgenv().UnderBackAutoFire and not deflecting then
-				local delaySec = math.max(0.02, tonumber(getgenv().UnderBackFireDelay) or 0.08)
+				local delaySec = math.max(0.015, tonumber(getgenv().UnderBackFireDelay) or 0.06)
 				local now = os.clock()
 				if now - ST.lastUnderBackFireTime >= delaySec then
 					ST.lastUnderBackFireTime = now
 					_FN.triggerPrimaryFire()
+					_FN.fireEquippedToolSignal()
 				end
 			end
 		end
@@ -4108,13 +4193,13 @@ _FN.getSmartAutoFarmTarget = function()
 				end
 				local dist = (myHrp.Position - tHrp.Position).Magnitude
 				local hpPct = (tHum.Health / math.max(1, tHum.MaxHealth)) * 100
-				local score = 200 - dist
-				if getgenv().AutoFarmPrioritizeLowHp and hpPct <= 50 then
-					score += (50 - hpPct) * 1.2
+				local score = 260 - dist
+				if getgenv().AutoFarmPrioritizeLowHp and hpPct <= 60 then
+					score += (60 - hpPct) * 1.5
 				end
 				local aimPart = tHead or tHrp
 				if aimPart and _FN.hasClearPathToPart(aimPart, tChar) then
-					score += 25
+					score += 35
 				end
 				if score > bestScore then
 					bestScore = score
@@ -4129,7 +4214,7 @@ end
 
 _FN.getPredictedAimPos = function(targetChar, targetHrp, aimPart)
 	local basePos = aimPart and aimPart.Position or targetHrp.Position
-	local lead = math.clamp(tonumber(getgenv().AutoFarmLeadFactor) or 0.14, 0, 0.5)
+	local lead = math.clamp(tonumber(getgenv().AutoFarmLeadFactor) or 0.18, 0, 0.5)
 	local vel = targetHrp and targetHrp.AssemblyLinearVelocity or Vector3.zero
 	if vel.Magnitude > 1 then
 		return basePos + (vel * lead)
@@ -4144,22 +4229,23 @@ _FN.tryAutoFarmFire = function(targetChar)
 	if getgenv().AntiDeflectEnabled and _FN.isEnemyDeflecting(targetChar) then
 		return
 	end
-	local delaySec = math.max(0.02, tonumber(getgenv().AutoFarmFireDelay) or 0.06)
+	local delaySec = math.max(0.01, tonumber(getgenv().AutoFarmFireDelay) or 0.025)
 	local now = os.clock()
 	if now - _V.lastAutoFarmFireClock >= delaySec then
 		_V.lastAutoFarmFireClock = now
 		_FN.triggerPrimaryFire()
+		_FN.fireEquippedToolSignal()
 	end
 end
 
 _FN.getEvadeSpotAboveOrSide = function(myHrp, targetChar, targetHrp)
-	local dist = math.max(12, (tonumber(getgenv().AutoFarmMaxRadius) or 9) + 6)
+	local dist = math.max(10, (tonumber(getgenv().AutoFarmMaxRadius) or 7.5) + 4.5)
 	local bestPos = nil
 	local bestScore = -math.huge
 
 	for k = 1, 8 do
 		_V.autoFarmOrbitAngle += 0.785398
-		local yCand = (k % 2 == 0) and 8.5 or 5.0
+		local yCand = (k % 2 == 0) and 6.5 or 3.8
 		local rawCandidate = targetHrp.Position + Vector3.new(
 			math.cos(_V.autoFarmOrbitAngle) * dist,
 			yCand,
@@ -4185,7 +4271,7 @@ _FN.getEvadeSpotAboveOrSide = function(myHrp, targetChar, targetHrp)
 	if _V.lastKnownSafeFloorPos then
 		return _V.lastKnownSafeFloorPos + Vector3.new(0, 3.5, 0)
 	end
-	return _FN.findSafeFarmPosition(targetChar, targetHrp, Vector3.new(0, 8, 0))
+	return _FN.findSafeFarmPosition(targetChar, targetHrp, Vector3.new(0, 6, 0))
 end
 
 _V.startAutoFarmLoop = function()
@@ -4201,7 +4287,7 @@ _V.startAutoFarmLoop = function()
 	task.spawn(function()
 		while ST.autoFarmActive and (currentToken == ST.autoFarmToken) and getgenv().AutoFarmEnabled do
 			if not _V.isMatchActive() or not _FN.isAlive(LocalPlayer) or (getgenv().LobbySafeGuardEnabled ~= false and _FN.isInSpawnGracePeriod()) then
-				task.wait(0.1)
+				task.wait(0.05)
 				continue
 			end
 
@@ -4211,7 +4297,7 @@ _V.startAutoFarmLoop = function()
 
 			if target and _FN.isAlive(target) and returnCFrame then
 				local randomOffset = _FN.generateRandomOffset()
-				local stayTime = math.max(0.06, tonumber(getgenv().AutoFarmStayTime) or 0.14)
+				local stayTime = math.max(0.03, tonumber(getgenv().AutoFarmStayTime) or 0.08)
 				local elapsed = 0
 
 				while elapsed < stayTime and ST.autoFarmActive and (currentToken == ST.autoFarmToken) do
@@ -4233,10 +4319,10 @@ _V.startAutoFarmLoop = function()
 					if getgenv().AutoFarmLowHpEvade and hpPct <= (tonumber(getgenv().AutoFarmRetreatHp) or 30) then
 						safePos = _FN.getEvadeSpotAboveOrSide(myHrp, targetChar, targetHrp)
 					else
-						_V.autoFarmOrbitAngle += 0.14
-						local strafe = Vector3.new(math.cos(_V.autoFarmOrbitAngle) * 2.0, 0, math.sin(_V.autoFarmOrbitAngle) * 2.0)
+						_V.autoFarmOrbitAngle += 0.24
+						local strafe = Vector3.new(math.cos(_V.autoFarmOrbitAngle) * 1.6, 0, math.sin(_V.autoFarmOrbitAngle) * 1.6)
 						safePos = _FN.getSafeNearPosition(targetChar, targetHrp, randomOffset + strafe)
-						if _FN.isPositionNearHazard(safePos, 7.5) or (myHrp.Position - targetHrp.Position).Magnitude < 3.5 then
+						if _FN.isPositionNearHazard(safePos, 7.5) or (myHrp.Position - targetHrp.Position).Magnitude < 2.2 then
 							safePos = _FN.getEvadeSpotAboveOrSide(myHrp, targetChar, targetHrp)
 						end
 					end
@@ -4271,10 +4357,10 @@ _V.startAutoFarmLoop = function()
 					end
 				end
 			else
-				task.wait(0.08)
+				task.wait(0.03)
 			end
 
-			local interval = math.max(0.02, tonumber(getgenv().AutoFarmLoopInterval) or 0.03)
+			local interval = math.max(0.008, tonumber(getgenv().AutoFarmLoopInterval) or 0.01)
 			local waitElapsed = 0
 			while waitElapsed < interval and ST.autoFarmActive and (currentToken == ST.autoFarmToken) and getgenv().AutoFarmEnabled do
 				waitElapsed += RunService.Heartbeat:Wait()
@@ -4569,8 +4655,7 @@ _V.CONFIG_KEYS = {
 	"AntiBan", "AntiBanSafeMode", "AntiBanBlockTeleport", "AiSmartFarm", "AiSmartAutoFire", "AiSmartRetreatHp", "AiSmartEngageRange",
 	"LobbySafeGuard", "SpawnGraceSeconds", "AutoPauseFarmInLobby", "SpawnMapTeleportGuard",
 	"AutoFarmAntiFallGuard", "AutoFarmAntiVoidKill",
-	"VoidSpamEnabled", "VoidSpamMinBelow", "VoidSpamMaxBelow", "VoidSpamMinOffset", "VoidSpamMaxOffset", "VoidSpamChangeRate", "VoidSpamDelay", "VoidSpamRandomDelay",
-	"RandomTpEnabled", "RandomTpDistance", "RandomTpHeight", "RandomTpStayTime"
+	"VoidSpamEnabled", "VoidSpamMinBelow", "VoidSpamMaxBelow", "VoidSpamMinOffset", "VoidSpamMaxOffset", "VoidSpamChangeRate", "VoidSpamDelay", "VoidSpamRandomDelay"
 }
 
 _V.setConfigStatus = function(msg)
@@ -4702,10 +4787,11 @@ _FN.deleteConfig = function(slotName)
 	_V.setConfigStatus("Deleted [" .. clean .. "]")
 end
 
--- 視点固定＋別体（Ghost Body / Decoy）オートファームシステム
+-- 視点固定＋別体（Ghost Body / Decoy）オートファームシステム（修正版）
 _V.ghostDecoyModel = nil
 _V.lastGhostFireTime = 0
 _V.ghostAngle = 0
+_V.ghostFixedCamCFrame = nil
 
 _V.destroyGhostDecoy = function()
 	if _V.ghostDecoyModel then
@@ -4716,22 +4802,74 @@ _V.destroyGhostDecoy = function()
 	end
 end
 
+_FN.createGhostDecoy = function(myChar, anchorCf)
+	_V.destroyGhostDecoy()
+	if not getgenv().GhostShowDecoy or not myChar or not anchorCf then
+		return
+	end
+	pcall(function()
+		local decoy = Instance.new("Model")
+		decoy.Name = "PegasusGhostDecoy"
+
+		local part = Instance.new("Part")
+		part.Name = "HumanoidRootPart"
+		part.Size = Vector3.new(2, 2, 1)
+		part.Anchored = true
+		part.CanCollide = false
+		part.Material = Enum.Material.Neon
+		part.Color = Color3.fromRGB(70, 145, 255)
+		part.Transparency = 0.35
+		part.CFrame = anchorCf
+		part.Parent = decoy
+
+		local head = Instance.new("Part")
+		head.Name = "Head"
+		head.Shape = Enum.PartType.Ball
+		head.Size = Vector3.new(1.4, 1.4, 1.4)
+		head.Anchored = true
+		head.CanCollide = false
+		head.Material = Enum.Material.Neon
+		head.Color = Color3.fromRGB(130, 195, 255)
+		head.Transparency = 0.25
+		head.CFrame = anchorCf * CFrame.new(0, 1.7, 0)
+		head.Parent = decoy
+
+		decoy.PrimaryPart = part
+		decoy.Parent = Workspace
+		_V.ghostDecoyModel = decoy
+	end)
+end
+
 _FN.stopGhostBodyFarm = function()
 	if _V.ghostAnchorCFrame then
 		local _, myHrp = getCharacterParts(LocalPlayer)
 		if myHrp and _FN.isAlive(LocalPlayer) then
-			myHrp.AssemblyLinearVelocity = Vector3.zero
-			myHrp.CFrame = _V.ghostAnchorCFrame
+			pcall(function()
+				myHrp.AssemblyLinearVelocity = Vector3.zero
+				myHrp.AssemblyAngularVelocity = Vector3.zero
+				myHrp.CFrame = _V.ghostAnchorCFrame
+			end)
 		end
 	end
 	_V.ghostAnchorCFrame = nil
+	_V.ghostFixedCamCFrame = nil
 	_V.destroyGhostDecoy()
+	local cam = Workspace.CurrentCamera
+	local _, _, _, hum = getCharacterParts(LocalPlayer)
+	if cam then
+		pcall(function()
+			if hum then
+				cam.CameraSubject = hum
+			end
+			cam.CameraType = Enum.CameraType.Custom
+		end)
+	end
 end
 
 _FN.updateGhostBodyFarm = function(dt)
 	local safeToGhost = _V.isMatchActive() and not (getgenv().LobbySafeGuardEnabled ~= false and _FN.isInSpawnGracePeriod())
 	if not getgenv().GhostBodyFarmEnabled or not safeToGhost or not _FN.isAlive(LocalPlayer) then
-		if _V.ghostAnchorCFrame or _V.ghostDecoyModel then
+		if _V.ghostAnchorCFrame or _V.ghostDecoyModel or _V.ghostFixedCamCFrame then
 			if type(_V.restoreBuriedBody) == "function" then
 				pcall(_V.restoreBuriedBody)
 			end
@@ -4750,47 +4888,67 @@ _FN.updateGhostBodyFarm = function(dt)
 	end
 
 	local camera = Workspace.CurrentCamera
-	local fixedCamCFrame = camera and camera.CFrame
+	if camera and not _V.ghostFixedCamCFrame then
+		_V.ghostFixedCamCFrame = camera.CFrame
+	end
 
-	local target = _FN.getNearestEnemyPlayer()
+	if getgenv().GhostShowDecoy then
+		if not _V.ghostDecoyModel or not _V.ghostDecoyModel.Parent then
+			_FN.createGhostDecoy(myChar, _V.ghostAnchorCFrame)
+		end
+		if _V.ghostDecoyModel and _V.ghostDecoyModel.PrimaryPart then
+			pcall(function()
+				_V.ghostDecoyModel:PivotTo(_V.ghostAnchorCFrame)
+			end)
+		end
+	else
+		_V.destroyGhostDecoy()
+	end
 
+	local target = _FN.getSmartAutoFarmTarget() or _FN.getNearestEnemyPlayer()
 	if target and _FN.isAlive(target) then
 		local tChar, tHrp = getCharacterParts(target)
 		local aimPart = getTargetAimPart(target)
 		if tChar and tHrp and aimPart then
-			_V.ghostAngle += (dt or 0.016) * 5.5
-			local radius = math.max(2, tonumber(getgenv().GhostRadius) or 7)
+			_V.ghostAngle += (dt or 0.016) * 8.5
+			local radius = math.max(1.5, tonumber(getgenv().GhostRadius) or 7)
 			local yOff = tonumber(getgenv().GhostYOffset) or 2
 			local rawPos = tHrp.Position + Vector3.new(math.cos(_V.ghostAngle) * radius, yOff, math.sin(_V.ghostAngle) * radius)
 			local safePos = _FN.findSafeFarmPosition(tChar, tHrp, rawPos - tHrp.Position)
 			if _FN.isPositionNearHazard(safePos, 7.0) and _V.lastKnownSafeFloorPos then
 				safePos = _V.lastKnownSafeFloorPos + Vector3.new(0, 3.5, 0)
 			end
-			local bodyCFrame = CFrame.lookAt(safePos, aimPart.Position)
+			local aimPos = _FN.getPredictedAimPos(tChar, tHrp, aimPart)
+			local bodyCFrame = CFrame.lookAt(safePos, aimPos)
 
-			myHrp.AssemblyLinearVelocity = Vector3.zero
-			myHrp.CFrame = bodyCFrame
+			pcall(function()
+				myHrp.AssemblyLinearVelocity = Vector3.zero
+				myHrp.AssemblyAngularVelocity = Vector3.zero
+				myHrp.CFrame = bodyCFrame
+			end)
 
 			local deflecting = getgenv().AntiDeflectEnabled and _FN.isEnemyDeflecting(tChar)
 			if getgenv().GhostAutoFire and not deflecting then
-				local delaySec = math.max(0.02, tonumber(getgenv().GhostFireDelay) or 0.08)
+				local delaySec = math.max(0.015, tonumber(getgenv().GhostFireDelay) or 0.05)
 				local now = os.clock()
 				if now - _V.lastGhostFireTime >= delaySec then
 					_V.lastGhostFireTime = now
 					_FN.triggerPrimaryFire()
+					_FN.fireEquippedToolSignal()
 				end
 			end
 		end
 	end
 
-	_V.destroyGhostDecoy()
-
-	if camera and fixedCamCFrame then
-		camera.CameraType = Enum.CameraType.Scriptable
-		camera.CFrame = CFrame.new(_V.ghostAnchorCFrame.Position + Vector3.new(0, 1.5, 0)) * (fixedCamCFrame - fixedCamCFrame.Position)
+	if camera and _V.ghostFixedCamCFrame then
+		pcall(function()
+			camera.CameraType = Enum.CameraType.Scriptable
+			camera.CFrame = _V.ghostFixedCamCFrame
+		end)
 	end
 end
 
+-- 体のパーツを1か所にまとめる機能
 _FN.updateStackBodyParts = function()
 	if not getgenv().StackBodyPartsEnabled or not _V.isMatchActive() then
 		return
@@ -5130,7 +5288,7 @@ _FN.enableAllHubFeatures = function()
 		"EnemyESP", "ESPInfo", "Tracers",
 		"AntiBackstab", "AntiKatanaDeflect", "AntiEnemyFarm", "DodgeOnShot",
 		"StrictAllyProtection", "LobbySafeGuard", "AutoPauseFarmInLobby", "SpawnMapTeleportGuard",
-		"AutoFarmAntiFallGuard", "AutoFarmAntiVoidKill"
+		"AutoFarmAntiFallGuard", "AutoFarmAntiVoidKill", "VoidSpamEnabled"
 	}
 	for _, flagName in ipairs(enableFlags) do
 		local ctrl = Library.Controls[flagName]
@@ -5352,64 +5510,82 @@ task.spawn(function()
 		end
 	end)
 
-	pcall(function()
-		local origGet = datCtrl.Get
-		if type(origGet) == "function" then
-			datCtrl.Get = function(self, key)
-				local val = origGet(self, key)
-				if not getgenv().SkinChangerEnabled then
-					return val
-				end
-				if key == "CosmeticInventory" then
-					local prx = {}
-					if type(val) == "table" then
-						for k, v in pairs(val) do
-							local c = cosLib.Cosmetics[k]
-							if c and isCosType(c) then prx[k] = v end
-						end
+	task.spawn(function()
+		for _ = 1, 60 do
+			if type(datCtrl) == "table" and type(datCtrl.Get) == "function" and datCtrl.CurrentData ~= nil then
+				break
+			end
+			task.wait(0.25)
+		end
+		pcall(function()
+			if type(datCtrl) ~= "table" then return end
+			local origGet = datCtrl.Get
+			if type(origGet) == "function" then
+				datCtrl.Get = function(self, key)
+					if type(self) ~= "table" and self ~= datCtrl then
+						self = datCtrl
 					end
-					return setmetatable(prx, {
-						__index = function(_, k)
-							local c = cosLib.Cosmetics[k]
-							if c and isCosType(c) then return true end
-							return nil
-						end
-					})
-				end
-				if key == "FavoritedCosmetics" then
-					local res = type(val) == "table" and table.clone(val) or {}
-					for wep, fv in pairs(favs) do
-						res[wep] = res[wep] or {}
-						for nm, isFav in pairs(fv) do
-							local c = cosLib.Cosmetics[nm]
-							if c and isCosType(c) then
-								res[wep][nm] = isFav
+					local okG, val = pcall(origGet, self, key)
+					if not okG then
+						return nil
+					end
+					if not getgenv().SkinChangerEnabled then
+						return val
+					end
+					if key == "CosmeticInventory" then
+						local prx = {}
+						if type(val) == "table" then
+							for k, v in pairs(val) do
+								local c = cosLib.Cosmetics[k]
+								if c and isCosType(c) then prx[k] = v end
 							end
 						end
+						return setmetatable(prx, {
+							__index = function(_, k)
+								local c = cosLib.Cosmetics[k]
+								if c and isCosType(c) then return true end
+								return nil
+							end
+						})
 					end
-					return res
+					if key == "FavoritedCosmetics" then
+						local res = type(val) == "table" and table.clone(val) or {}
+						for wep, fv in pairs(favs) do
+							res[wep] = res[wep] or {}
+							for nm, isFav in pairs(fv) do
+								local c = cosLib.Cosmetics[nm]
+								if c and isCosType(c) then
+									res[wep][nm] = isFav
+								end
+							end
+						end
+						return res
+					end
+					return val
 				end
-				return val
 			end
-		end
 
-		local origGetWep = datCtrl.GetWeaponData
-		if type(origGetWep) == "function" then
-			datCtrl.GetWeaponData = function(self, wn)
-				local d = origGetWep(self, wn)
-				if not d then return nil end
-				if not getgenv().SkinChangerEnabled then return d end
-				local m = {}
-				for k, v in pairs(d) do m[k] = v end
-				m.Name = wn
-				if eq[wn] then
-					for ct, cd in pairs(eq[wn]) do
-						m[ct] = cd
+			local origGetWep = datCtrl.GetWeaponData
+			if type(origGetWep) == "function" then
+				datCtrl.GetWeaponData = function(self, wn)
+					if type(self) ~= "table" and self ~= datCtrl then
+						self = datCtrl
 					end
+					local okW, d = pcall(origGetWep, self, wn)
+					if not okW or not d then return nil end
+					if not getgenv().SkinChangerEnabled then return d end
+					local m = {}
+					for k, v in pairs(d) do m[k] = v end
+					m.Name = wn
+					if eq[wn] then
+						for ct, cd in pairs(eq[wn]) do
+							m[ct] = cd
+						end
+					end
+					return m
 				end
-				return m
 			end
-		end
+		end)
 	end)
 
 	pcall(function()
@@ -5426,7 +5602,8 @@ task.spawn(function()
 					if equipRem and self == equipRem then
 						local wn, ct, cn, opts = a[1], a[2], a[3], a[4] or {}
 						if cn and cn ~= "None" and cn ~= "" then
-							local inv = datCtrl:Get("CosmeticInventory")
+							local okInv, inv = pcall(function() return datCtrl:Get("CosmeticInventory") end)
+							if not okInv then inv = nil end
 							if inv and rawget(inv, cn) then
 								return prevNc(self, ...)
 							end
@@ -5725,31 +5902,140 @@ _FN.applySkyboxPreset = function(presetName)
 	return true
 end
 
-_FN.updateSkyboxPreset = function()
-	if not getgenv().SkyboxPresetEnabled then return end
-	pcall(function() _FN.applySkyboxPreset(getgenv().SelectedSkyboxPreset) end)
+_FN.restoreSkyboxPreset = function()
+	local sky = Lighting:FindFirstChildOfClass("Sky")
+	if sky and _V.originalSkySnapshot then
+		sky.SkyboxBk = _V.originalSkySnapshot.SkyboxBk
+		sky.SkyboxDn = _V.originalSkySnapshot.SkyboxDn
+		sky.SkyboxFt = _V.originalSkySnapshot.SkyboxFt
+		sky.SkyboxLf = _V.originalSkySnapshot.SkyboxLf
+		sky.SkyboxRt = _V.originalSkySnapshot.SkyboxRt
+		sky.SkyboxUp = _V.originalSkySnapshot.SkyboxUp
+	end
 end
 
 -- =====================================================================
--- UI構築（高自由度コントロール追加）
+-- 統合UI構築
 -- =====================================================================
-_V.Window = Library:MakeWindow({
-	Name = "Pegasus",
+local Window = Library:MakeWindow({
+	Name = "Pegasus Hub [Rivals]",
+	HidePremium = false,
+	SaveConfig = false,
+	ConfigFolder = "PegasusHubConfigs",
 })
 
-_V.MainTab = _V.Window:MakeTab({ Name = "main" })
-_V.FarmTab = _V.Window:MakeTab({ Name = "farm" })
-_V.VisualsTab = _V.Window:MakeTab({ Name = "visuals" })
-_V.CharTab = _V.Window:MakeTab({ Name = "character" })
-_V.MiscTab = _V.Window:MakeTab({ Name = "misc" })
+_V.CombatTab = Window:MakeTab({ Name = "Combat" })
+_V.GunTab = Window:MakeTab({ Name = "Gun Mods" })
+_V.FarmTab = Window:MakeTab({ Name = "Auto Farm" })
+_V.VisualTab = Window:MakeTab({ Name = "Visuals" })
+_V.MoveTab = Window:MakeTab({ Name = "Movement" })
+_V.MiscTab = Window:MakeTab({ Name = "Misc" })
 
--- main タブ
-_V.AimSec = _V.MainTab:AddSection("Aimbot & Silent", "Left")
-_V.AimSec:AddToggle({
-	Name = "Target NPCs (Non-Player)",
-	Flag = "TargetNPCs",
+-- 1. Combat タブ
+_V.SilentSec = _V.CombatTab:AddSection("Silent Aim", "Left")
+_V.SilentSec:AddToggle({
+	Name = "Silent Aim Enabled",
+	Flag = "SilentAim",
 	Default = false,
-	Callback = function(val) getgenv().TargetNPCsEnabled = val end,
+	Callback = function(val) getgenv().SilentAimEnabled = val end,
+})
+_V.SilentSec:AddToggle({
+	Name = "Silent Hit Auto Shoot",
+	Flag = "SilentHitAutoShoot",
+	Default = false,
+	Callback = function(val) getgenv().SilentHitAutoShoot = val end,
+})
+_V.SilentSec:AddToggle({
+	Name = "Silent Hit Wall Check",
+	Flag = "SilentHitWallCheck",
+	Default = false,
+	Callback = function(val) getgenv().SilentHitWallCheck = val end,
+})
+_V.SilentSec:AddSlider({
+	Name = "Silent Hit Delay (s)",
+	Flag = "SilentHitDelay",
+	Min = 0.02,
+	Max = 0.50,
+	Default = 0.08,
+	Increment = 0.01,
+	Callback = function(val) getgenv().SilentHitDelay = val end,
+})
+_V.SilentSec:AddDropdown({
+	Name = "Silent Aim Target Part",
+	Flag = "SilentAimTargetPart",
+	Values = { "Head", "UpperTorso", "HumanoidRootPart", "LowerTorso", "Random" },
+	Default = "Head",
+	Callback = function(val) getgenv().SilentAimTargetPart = val end,
+})
+_V.SilentSec:AddSlider({
+	Name = "Silent Hit Chance (%)",
+	Flag = "SilentAimHitChance",
+	Min = 0,
+	Max = 100,
+	Default = 100,
+	Increment = 1,
+	Callback = function(val) getgenv().SilentAimHitChance = val end,
+})
+
+_V.AimSec = _V.CombatTab:AddSection("Aimbot & FOV", "Right")
+_V.AimSec:AddToggle({
+	Name = "Aimbot Enabled (Hold LMB)",
+	Flag = "Aimbot",
+	Default = false,
+	Callback = function(val) getgenv().AimbotEnabled = val end,
+})
+_V.AimSec:AddDropdown({
+	Name = "Aimbot Mode",
+	Flag = "AimbotMode",
+	Values = { "Camera", "MimicRotation" },
+	Default = "Camera",
+	Callback = function(val) getgenv().AimbotMode = val end,
+})
+_V.AimSec:AddDropdown({
+	Name = "Aimbot Target Part",
+	Flag = "AimbotTargetPart",
+	Values = { "Head", "UpperTorso", "HumanoidRootPart", "LowerTorso", "Random" },
+	Default = "Head",
+	Callback = function(val) getgenv().AimbotTargetPart = val end,
+})
+_V.AimSec:AddToggle({
+	Name = "Aimbot Wall Check",
+	Flag = "AimbotWallCheck",
+	Default = true,
+	Callback = function(val) getgenv().AimbotWallCheck = val end,
+})
+_V.AimSec:AddSlider({
+	Name = "Aimbot Hit Chance (%)",
+	Flag = "AimbotHitChance",
+	Min = 0,
+	Max = 100,
+	Default = 100,
+	Increment = 1,
+	Callback = function(val) getgenv().AimbotHitChance = val end,
+})
+_V.AimSec:AddToggle({
+	Name = "Show FOV Circle",
+	Flag = "FovCircle",
+	Default = false,
+	Callback = function(val) getgenv().FovCircleEnabled = val end,
+})
+_V.AimSec:AddSlider({
+	Name = "FOV Radius",
+	Flag = "FovRadius",
+	Min = 30,
+	Max = 450,
+	Default = 140,
+	Increment = 5,
+	Callback = function(val) getgenv().AimbotFovRadius = val end,
+})
+_V.AimSec:AddSlider({
+	Name = "Aimbot Smoothness",
+	Flag = "Smoothness",
+	Min = 0.05,
+	Max = 1.0,
+	Default = 0.6,
+	Increment = 0.05,
+	Callback = function(val) getgenv().Smoothness = val end,
 })
 _V.AimSec:AddToggle({
 	Name = "Head Size Expand",
@@ -5764,7 +6050,7 @@ _V.AimSec:AddSlider({
 	Name = "Head Size Scale",
 	Flag = "HeadSizeScale",
 	Min = 1.0,
-	Max = 6.0,
+	Max = 8.0,
 	Default = 2.2,
 	Increment = 0.2,
 	Callback = function(val)
@@ -5772,134 +6058,91 @@ _V.AimSec:AddSlider({
 		_FN.updateHeadSizeExpand()
 	end,
 })
-_V.AimSec:AddToggle({
-	Name = "Team Check",
-	Flag = "TeamCheck",
-	Default = true,
-	Callback = function(val) _V.MATCH_CONFIG.TeamCheckEnabled = val end,
-})
-_V.AimSec:AddDropdown({
-	Name = "Silent Aim Hit Part",
-	Flag = "SilentAimTargetPart",
-	Values = { "Head", "UpperTorso", "HumanoidRootPart", "LowerTorso", "Random" },
-	Default = "Head",
-	Callback = function(val) getgenv().SilentAimTargetPart = tostring(val or "Head") end,
-})
-_V.AimSec:AddSlider({
-	Name = "Silent Aim Hit Chance %",
-	Flag = "SilentAimHitChance",
-	Min = 0,
-	Max = 100,
-	Default = 100,
-	Increment = 5,
-	Callback = function(val) getgenv().SilentAimHitChance = val end,
-})
-_V.AimSec:AddToggle({
-	Name = "Silent Aim",
-	Flag = "SilentAim",
+
+_V.TriggerSec = _V.CombatTab:AddSection("Auto Shoot & Anti-Counter", "Left")
+_V.TriggerSec:AddToggle({
+	Name = "Auto Shoot (Crosshair)",
+	Flag = "AutoShoot",
 	Default = false,
-	Callback = function(val) getgenv().SilentAimEnabled = val end,
+	Callback = function(val) getgenv().AutoShootEnabled = val end,
 })
-_V.AimSec:AddToggle({
-	Name = "Silent Hit Auto Shoot",
-	Flag = "SilentHitAutoShoot",
-	Default = false,
-	Callback = function(val) getgenv().SilentHitAutoShoot = val end,
-})
-_V.AimSec:AddToggle({
-	Name = "Silent Hit Wall Check",
-	Flag = "SilentHitWallCheck",
-	Default = false,
-	Callback = function(val) getgenv().SilentHitWallCheck = val end,
-})
-_V.AimSec:AddSlider({
-	Name = "Silent Hit Delay",
-	Flag = "SilentHitDelay",
-	Min = 0.01,
-	Max = 2.0,
+_V.TriggerSec:AddSlider({
+	Name = "Auto Shoot Delay (s)",
+	Flag = "AutoShootDelay",
+	Min = 0.02,
+	Max = 0.50,
 	Default = 0.08,
-	Increment = 0.02,
-	Callback = function(val) getgenv().SilentHitDelay = val end,
-})
-_V.AimSec:AddDropdown({
-	Name = "Aimbot Hit Part",
-	Flag = "AimbotTargetPart",
-	Values = { "Head", "UpperTorso", "HumanoidRootPart", "LowerTorso", "Random" },
-	Default = "Head",
-	Callback = function(val) getgenv().AimbotTargetPart = tostring(val or "Head") end,
-})
-_V.AimSec:AddToggle({
-	Name = "Aimbot Wall Check",
-	Flag = "AimbotWallCheck",
-	Default = true,
-	Callback = function(val) getgenv().AimbotWallCheck = val end,
-})
-_V.AimSec:AddSlider({
-	Name = "Aimbot Hit Chance %",
-	Flag = "AimbotHitChance",
-	Min = 0,
-	Max = 100,
-	Default = 100,
-	Increment = 5,
-	Callback = function(val) getgenv().AimbotHitChance = val end,
-})
-_V.AimSec:AddToggle({
-	Name = "Aimbot (Hold LMB)",
-	Flag = "Aimbot",
-	Default = false,
-	Callback = function(val) getgenv().AimbotEnabled = val end,
-})
-_V.AimSec:AddToggle({
-	Name = "FOV Circle",
-	Flag = "FovCircle",
-	Default = false,
-	Callback = function(val) getgenv().FovCircleEnabled = val end,
-})
-_V.AimSec:AddSlider({
-	Name = "FOV Radius",
-	Flag = "FovRadius",
-	Min = 10,
-	Max = 1500,
-	Default = 140,
-	Increment = 5,
-	Callback = function(val) getgenv().AimbotFovRadius = val end,
-})
-_V.AimSec:AddSlider({
-	Name = "Aimbot Smoothness",
-	Flag = "Smoothness",
-	Min = 0.01,
-	Max = 1.0,
-	Default = 0.6,
 	Increment = 0.01,
-	Callback = function(val) getgenv().Smoothness = val end,
+	Callback = function(val) getgenv().AutoShootDelay = val end,
+})
+_V.TriggerSec:AddToggle({
+	Name = "Anti-Backstab / Knife Guard",
+	Flag = "AntiBackstab",
+	Default = false,
+	Callback = function(val) getgenv().AntiBackstabEnabled = val end,
+})
+_V.TriggerSec:AddSlider({
+	Name = "Knife Guard Range",
+	Flag = "KnifeRange",
+	Min = 5,
+	Max = 25,
+	Default = 12,
+	Increment = 1,
+	Callback = function(val) getgenv().AntiBackstabRange = val end,
+})
+_V.TriggerSec:AddToggle({
+	Name = "Anti-Katana Deflect",
+	Flag = "AntiKatanaDeflect",
+	Default = false,
+	Callback = function(val) getgenv().AntiDeflectEnabled = val end,
+})
+_V.TriggerSec:AddToggle({
+	Name = "Anti-Enemy AutoFarm",
+	Flag = "AntiEnemyFarm",
+	Default = false,
+	Callback = function(val) getgenv().AntiEnemyFarmEnabled = val end,
+})
+_V.TriggerSec:AddToggle({
+	Name = "Return On Enemy Shot",
+	Flag = "DodgeOnShot",
+	Default = false,
+	Callback = function(val) getgenv().EnemyShotReturnEnabled = val end,
+})
+_V.TriggerSec:AddSlider({
+	Name = "Shot Return Duration (s)",
+	Flag = "ShotReturnTime",
+	Min = 0.1,
+	Max = 1.5,
+	Default = 0.45,
+	Increment = 0.05,
+	Callback = function(val) getgenv().EnemyShotReturnDuration = val end,
 })
 
-_V.GunSec = _V.MainTab:AddSection("Weapon & NoSpread", "Right")
+-- 2. Gun Mods タブ
+_V.GunSec = _V.GunTab:AddSection("Gun Mods (NoSpread / NoRecoil)", "Left")
 _V.GunSec:AddToggle({
-	Name = "Gun Mods Master",
+	Name = "Gun Mods Master Enable",
 	Flag = "GunModMaster",
 	Default = false,
 	Callback = function(val)
 		getgenv().GunModEnabled = val
 		if val then
 			_FN.runGunModsSweep()
-		end
-	end,
-})
-_V.GunSec:AddToggle({
-	Name = "No Spread (Zero/Custom)",
-	Flag = "NoSpread",
-	Default = true,
-	Callback = function(val)
-		getgenv().GunNoSpread = val
-		if val then
-			_FN.runGunModsSweep()
 			_FN.applyNoSpreadToGcTables()
 		end
 	end,
 })
+_V.GunSec:AddToggle({
+	Name = "No Spread",
+	Flag = "NoSpread",
+	Default = true,
+	Callback = function(val)
+		getgenv().GunNoSpread = val
+		if val then _FN.applyNoSpreadToGcTables() end
+	end,
+})
 _V.GunSec:AddSlider({
-	Name = "Spread Multiplier (0=None)",
+	Name = "Spread Multiplier (0 = None)",
 	Flag = "SpreadMultiplier",
 	Min = 0.0,
 	Max = 1.0,
@@ -5907,80 +6150,47 @@ _V.GunSec:AddSlider({
 	Increment = 0.05,
 	Callback = function(val)
 		getgenv().GunSpreadMultiplier = val
-		_FN.runGunModsSweep()
+		if getgenv().GunNoSpread then _FN.applyNoSpreadToGcTables() end
 	end,
 })
 _V.GunSec:AddToggle({
 	Name = "No Recoil",
 	Flag = "NoRecoil",
 	Default = true,
-	Callback = function(val)
-		getgenv().GunNoRecoil = val
-		_FN.runGunModsSweep()
-	end,
+	Callback = function(val) getgenv().GunNoRecoil = val end,
 })
 _V.GunSec:AddSlider({
-	Name = "Recoil Multiplier (0=None)",
+	Name = "Recoil Multiplier (0 = None)",
 	Flag = "RecoilMultiplier",
 	Min = 0.0,
 	Max = 1.0,
 	Default = 0.0,
 	Increment = 0.05,
-	Callback = function(val)
-		getgenv().GunRecoilMultiplier = val
-		_FN.runGunModsSweep()
-	end,
+	Callback = function(val) getgenv().GunRecoilMultiplier = val end,
 })
 _V.GunSec:AddToggle({
-	Name = "No Cooldown / Rapid Fire",
+	Name = "Rapid Fire / Cooldown Mod",
 	Flag = "NoCooldown",
 	Default = true,
-	Callback = function(val)
-		getgenv().GunInstantCooldown = val
-		_FN.runGunModsSweep()
-	end,
+	Callback = function(val) getgenv().GunInstantCooldown = val end,
 })
 _V.GunSec:AddSlider({
 	Name = "Fire Rate Multiplier",
 	Flag = "FireRateMultiplier",
 	Min = 1.0,
-	Max = 10.0,
+	Max = 8.0,
 	Default = 3.0,
-	Increment = 0.5,
-	Callback = function(val)
-		getgenv().GunFireRateMultiplier = val
-		_FN.runGunModsSweep()
-	end,
+	Increment = 0.25,
+	Callback = function(val) getgenv().GunFireRateMultiplier = val end,
 })
 _V.GunSec:AddToggle({
-	Name = "Fast Melee Attack",
-	Flag = "MeleeFast",
-	Default = false,
-	Callback = function(val)
-		getgenv().MeleeFastEnabled = val
-		_FN.runGunModsSweep()
-	end,
-})
-_V.GunSec:AddSlider({
-	Name = "Melee Speed Multiplier",
-	Flag = "MeleeSpeedMultiplier",
-	Min = 1.0,
-	Max = 10.0,
-	Default = 3.0,
-	Increment = 0.5,
-	Callback = function(val)
-		getgenv().MeleeSpeedMultiplier = val
-		_FN.runGunModsSweep()
-	end,
-})
-_V.GunSec:AddToggle({
-	Name = "Fast Bullet Speed",
+	Name = "Fast Bullet / Velocity",
 	Flag = "FastBullet",
 	Default = true,
 	Callback = function(val) getgenv().GunFastBullet = val end,
 })
 _V.GunSec:AddToggle({
-	Name = "Infinite Ammo / Mag",
+	Name = "Infinite Ammo Override",
 	Flag = "InfiniteAmmo",
 	Default = false,
 	Callback = function(val) getgenv().GunInfiniteAmmo = val end,
@@ -5992,46 +6202,61 @@ _V.GunSec:AddToggle({
 	Callback = function(val) getgenv().GunFullAuto = val end,
 })
 _V.GunSec:AddToggle({
-	Name = "StartShooting Mod (Force Hit)",
+	Name = "StartShooting Hook Mod",
 	Flag = "GunStartShootingMod",
 	Default = true,
 	Callback = function(val) getgenv().GunStartShootingMod = val end,
 })
 _V.GunSec:AddButton({
-	Name = "Scan & Patch Weapons Now",
+	Name = "Apply Gun Mods Now",
 	Callback = function()
 		_FN.runGunModsSweep()
 		_FN.applyNoSpreadToGcTables()
 	end,
 })
-_V.GunSec:AddToggle({
-	Name = "Auto Shoot (Crosshair)",
-	Flag = "AutoShoot",
+
+_V.MeleeSec = _V.GunTab:AddSection("Melee & Skins", "Right")
+_V.MeleeSec:AddToggle({
+	Name = "Fast Melee Cooldown",
+	Flag = "MeleeFast",
 	Default = false,
-	Callback = function(val) getgenv().AutoShootEnabled = val end,
+	Callback = function(val) getgenv().MeleeFastEnabled = val end,
 })
-_V.GunSec:AddSlider({
-	Name = "Auto Shoot Delay",
-	Flag = "AutoShootDelay",
-	Min = 0.01,
-	Max = 2.0,
-	Default = 0.08,
-	Increment = 0.02,
-	Callback = function(val) getgenv().AutoShootDelay = val end,
+_V.MeleeSec:AddSlider({
+	Name = "Melee Speed Multiplier",
+	Flag = "MeleeSpeedMultiplier",
+	Min = 1.0,
+	Max = 8.0,
+	Default = 3.0,
+	Increment = 0.25,
+	Callback = function(val) getgenv().MeleeSpeedMultiplier = val end,
 })
-_V.GunSec:AddToggle({
-	Name = "Debug Console Log",
-	Flag = "DebugLog",
-	Default = false,
-	Callback = function(val) getgenv().SilentAimDebug = val end,
+_V.MeleeSec:AddToggle({
+	Name = "Skin Changer & Unlock All",
+	Flag = "SkinChangerEnabled",
+	Default = true,
+	Callback = function(val) getgenv().SkinChangerEnabled = val end,
+})
+_V.MeleeSec:AddToggle({
+	Name = "ViewModel Skin Swap",
+	Flag = "ViewModelSkinSwapEnabled",
+	Default = true,
+	Callback = function(val)
+		getgenv().ViewModelSkinSwapEnabled = val
+		if val then _FN.applyAllViewModelSkins() end
+	end,
+})
+_V.MeleeSec:AddButton({
+	Name = "Apply ViewModel Skins Now",
+	Callback = function()
+		_FN.applyAllViewModelSkins()
+	end,
 })
 
--- farm タブ
-_V.stopHighLockFarm = nil
-
-_V.Farm1Sec = _V.FarmTab:AddSection("Auto Farm 1 (Loop)", "Left")
-_V.Farm1Sec:AddToggle({
-	Name = "Auto Farm Loop",
+-- 3. Auto Farm タブ
+_V.FarmSec = _V.FarmTab:AddSection("Auto Farm Loop", "Left")
+_V.FarmSec:AddToggle({
+	Name = "Auto Farm Loop Enabled",
 	Flag = "AutoFarmLoop",
 	Default = false,
 	Callback = function(val)
@@ -6040,171 +6265,228 @@ _V.Farm1Sec:AddToggle({
 			_V.startAutoFarmLoop()
 		else
 			_V.stopAutoFarm()
-			if type(_V.stopHighLockFarm) == "function" then pcall(_V.stopHighLockFarm) end
 		end
 	end,
 })
-_V.Farm1Sec:AddToggle({
-	Name = "Anti-Fall Rescue (No Void Death)",
-	Flag = "AutoFarmAntiFallGuard",
-	Default = true,
-	Callback = function(val) getgenv().AutoFarmAntiFallGuard = val end,
-})
-_V.Farm1Sec:AddToggle({
-	Name = "Anti-Void / Hazard Guard",
-	Flag = "AutoFarmAntiVoidKill",
-	Default = true,
-	Callback = function(val) getgenv().AutoFarmAntiVoidKill = val end,
-})
-_V.Farm1Sec:AddToggle({
-	Name = "High-Lock on LMB (Y+8)",
-	Flag = "HighLockOnLMB",
-	Default = false,
-	Callback = function(val)
-		getgenv().AutoFarmHighLockOnClick = val
-		if not val and type(_V.stopHighLockFarm) == "function" then pcall(_V.stopHighLockFarm) end
-	end,
-})
-_V.Farm1Sec:AddToggle({
-	Name = "Auto Farm Auto Fire",
-	Flag = "AutoFarmAutoFire",
-	Default = true,
-	Callback = function(val) getgenv().AutoFarmAutoFire = val end,
-})
-_V.Farm1Sec:AddToggle({
-	Name = "Low-HP Evade & Hazard Guard",
-	Flag = "AutoFarmLowHpEvade",
-	Default = true,
-	Callback = function(val) getgenv().AutoFarmLowHpEvade = val end,
-})
-_V.Farm1Sec:AddSlider({
-	Name = "Auto Farm Retreat HP %",
-	Flag = "AutoFarmRetreatHp",
-	Min = 10,
-	Max = 80,
-	Default = 30,
-	Increment = 5,
-	Callback = function(val) getgenv().AutoFarmRetreatHp = val end,
-})
-_V.Farm1Sec:AddSlider({
-	Name = "Auto Farm Lead Aim",
-	Flag = "AutoFarmLeadFactor",
-	Min = 0,
-	Max = 0.5,
-	Default = 0.14,
-	Increment = 0.02,
-	Callback = function(val) getgenv().AutoFarmLeadFactor = val end,
-})
-_V.Farm1Sec:AddToggle({
-	Name = "Return to Start Pos",
+_V.FarmSec:AddToggle({
+	Name = "Return To Safe Spot",
 	Flag = "ReturnToStart",
 	Default = true,
 	Callback = function(val) getgenv().AutoFarmReturnEnabled = val end,
 })
-_V.Farm1Sec:AddSlider({
-	Name = "Random Radius",
+_V.FarmSec:AddSlider({
+	Name = "Farm Radius (Studs)",
 	Flag = "RandomRadius",
-	Min = 1,
-	Max = 120,
-	Default = _V.MATCH_CONFIG.AutoFarmMaxRadius,
+	Min = 2,
+	Max = 18,
+	Default = 7.5,
 	Increment = 0.5,
 	Callback = function(val) getgenv().AutoFarmMaxRadius = val end,
 })
-_V.Farm1Sec:AddSlider({
-	Name = "Stay Duration",
+_V.FarmSec:AddSlider({
+	Name = "Stay Duration (s)",
 	Flag = "StayDuration",
-	Min = 0.05,
-	Max = 30,
-	Default = 0.14,
+	Min = 0.03,
+	Max = 0.50,
+	Default = 0.08,
 	Increment = 0.01,
 	Callback = function(val) getgenv().AutoFarmStayTime = val end,
 })
-_V.Farm1Sec:AddSlider({
-	Name = "Loop Interval",
+_V.FarmSec:AddSlider({
+	Name = "Loop Interval (s)",
 	Flag = "LoopInterval",
-	Min = 0.02,
-	Max = 30,
-	Default = 0.03,
-	Increment = 0.01,
+	Min = 0.008,
+	Max = 0.25,
+	Default = 0.01,
+	Increment = 0.005,
 	Callback = function(val) getgenv().AutoFarmLoopInterval = val end,
 })
+_V.FarmSec:AddToggle({
+	Name = "Auto Fire In Farm",
+	Flag = "AutoFarmAutoFire",
+	Default = true,
+	Callback = function(val) getgenv().AutoFarmAutoFire = val end,
+})
+_V.FarmSec:AddSlider({
+	Name = "Farm Fire Delay (s)",
+	Flag = "AutoFarmFireDelay",
+	Min = 0.01,
+	Max = 0.25,
+	Default = 0.025,
+	Increment = 0.005,
+	Callback = function(val) getgenv().AutoFarmFireDelay = val end,
+})
+_V.FarmSec:AddSlider({
+	Name = "Movement Lead Factor",
+	Flag = "AutoFarmLeadFactor",
+	Min = 0,
+	Max = 0.45,
+	Default = 0.18,
+	Increment = 0.02,
+	Callback = function(val) getgenv().AutoFarmLeadFactor = val end,
+})
+_V.FarmSec:AddToggle({
+	Name = "Low HP Evade",
+	Flag = "AutoFarmLowHpEvade",
+	Default = true,
+	Callback = function(val) getgenv().AutoFarmLowHpEvade = val end,
+})
+_V.FarmSec:AddSlider({
+	Name = "Retreat HP (%)",
+	Flag = "AutoFarmRetreatHp",
+	Min = 10,
+	Max = 75,
+	Default = 30,
+	Increment = 5,
+	Callback = function(val) getgenv().AutoFarmRetreatHp = val end,
+})
+_V.FarmSec:AddToggle({
+	Name = "Prioritize Low HP",
+	Flag = "AutoFarmPrioritizeLowHp",
+	Default = true,
+	Callback = function(val) getgenv().AutoFarmPrioritizeLowHp = val end,
+})
+_V.FarmSec:AddToggle({
+	Name = "Anti-Fall Guard",
+	Flag = "AutoFarmAntiFallGuard",
+	Default = true,
+	Callback = function(val) getgenv().AutoFarmAntiFallGuard = val end,
+})
+_V.FarmSec:AddToggle({
+	Name = "Anti-Void Kill Guard",
+	Flag = "AutoFarmAntiVoidKill",
+	Default = true,
+	Callback = function(val) getgenv().AutoFarmAntiVoidKill = val end,
+})
 
-_V.Farm2Sec = _V.FarmTab:AddSection("Auto Farm 2 (Hold RMB)", "Right")
-_V.Farm2Sec:AddToggle({
-	Name = "Under-Back (Hold Right Click)",
+_V.UnderSec = _V.FarmTab:AddSection("Under/Back Hold (RMB)", "Left")
+_V.UnderSec:AddToggle({
+	Name = "Under/Back Hold (Hold RMB)",
 	Flag = "UnderBackHold",
 	Default = false,
-	Callback = function(val)
-		getgenv().UnderBackHoldEnabled = val
-		if not val then
-			ST.underBackSavedCFrame = nil
-			ST.underBackLockedTarget = nil
-		end
-	end,
+	Callback = function(val) getgenv().UnderBackHoldEnabled = val end,
 })
-_V.Farm2Sec:AddToggle({
-	Name = "Auto Fire While Holding",
+_V.UnderSec:AddToggle({
+	Name = "Under/Back Auto Fire",
 	Flag = "UnderBackFire",
 	Default = true,
 	Callback = function(val) getgenv().UnderBackAutoFire = val end,
 })
-_V.Farm2Sec:AddSlider({
-	Name = "Auto Fire Delay",
+_V.UnderSec:AddSlider({
+	Name = "Under/Back Fire Delay (s)",
 	Flag = "UnderBackFireDelay",
-	Min = 0.01,
-	Max = 2.0,
-	Default = 0.08,
-	Increment = 0.02,
+	Min = 0.015,
+	Max = 0.30,
+	Default = 0.06,
+	Increment = 0.005,
 	Callback = function(val) getgenv().UnderBackFireDelay = val end,
 })
-_V.Farm2Sec:AddSlider({
-	Name = "Under Offset (Down)",
+_V.UnderSec:AddSlider({
+	Name = "Under Y Offset",
 	Flag = "UnderOffset",
-	Min = 0.5,
-	Max = 80,
-	Default = _V.MATCH_CONFIG.UnderBackYOffset,
+	Min = 1,
+	Max = 12,
+	Default = 4.0,
 	Increment = 0.5,
 	Callback = function(val) getgenv().UnderBackYOffset = val end,
 })
-_V.Farm2Sec:AddSlider({
-	Name = "Back Offset (Behind)",
+_V.UnderSec:AddSlider({
+	Name = "Back Offset",
 	Flag = "BackOffset",
-	Min = 0.5,
-	Max = 60,
-	Default = _V.MATCH_CONFIG.UnderBackBackOffset,
+	Min = 1,
+	Max = 12,
+	Default = 3.2,
 	Increment = 0.5,
 	Callback = function(val) getgenv().UnderBackBackOffset = val end,
 })
-_V.Farm2Sec:AddLabel("Hold RMB: Under-back + Lock + Fire")
-_V.Farm2Sec:AddLabel("Release RMB: Return to start pos")
+
+_V.VoidSpamSec = _V.FarmTab:AddSection("Void Spam (Drop / Void)", "Right")
+_V.VoidSpamSec:AddToggle({
+	Name = "Void Spam Enabled",
+	Flag = "VoidSpamEnabled",
+	Default = false,
+	Callback = function(val) getgenv().VoidSpamEnabled = val end,
+})
+_V.VoidSpamSec:AddSlider({
+	Name = "Void Min Below (Studs)",
+	Flag = "VoidSpamMinBelow",
+	Min = 5,
+	Max = 120,
+	Default = 18,
+	Increment = 1,
+	Callback = function(val) getgenv().VoidSpamMinBelow = val end,
+})
+_V.VoidSpamSec:AddSlider({
+	Name = "Void Max Below (Studs)",
+	Flag = "VoidSpamMaxBelow",
+	Min = 10,
+	Max = 200,
+	Default = 45,
+	Increment = 1,
+	Callback = function(val) getgenv().VoidSpamMaxBelow = val end,
+})
+_V.VoidSpamSec:AddSlider({
+	Name = "Void Min Offset",
+	Flag = "VoidSpamMinOffset",
+	Min = 0,
+	Max = 40,
+	Default = 2.0,
+	Increment = 0.5,
+	Callback = function(val) getgenv().VoidSpamMinOffset = val end,
+})
+_V.VoidSpamSec:AddSlider({
+	Name = "Void Max Offset",
+	Flag = "VoidSpamMaxOffset",
+	Min = 1,
+	Max = 60,
+	Default = 10.0,
+	Increment = 0.5,
+	Callback = function(val) getgenv().VoidSpamMaxOffset = val end,
+})
+_V.VoidSpamSec:AddSlider({
+	Name = "Target Switch Rate",
+	Flag = "VoidSpamChangeRate",
+	Min = 0.01,
+	Max = 1.0,
+	Default = 0.06,
+	Increment = 0.01,
+	Callback = function(val) getgenv().VoidSpamChangeRate = val end,
+})
+_V.VoidSpamSec:AddSlider({
+	Name = "Void Spam Delay (s)",
+	Flag = "VoidSpamDelay",
+	Min = 0.01,
+	Max = 1.0,
+	Default = 0.04,
+	Increment = 0.01,
+	Callback = function(val) getgenv().VoidSpamDelay = val end,
+})
+_V.VoidSpamSec:AddToggle({
+	Name = "Void Spam Random Delay",
+	Flag = "VoidSpamRandomDelay",
+	Default = true,
+	Callback = function(val) getgenv().VoidSpamRandomDelay = val end,
+})
 
 _V.GhostSec = _V.FarmTab:AddSection("Ghost Body Farm (Fixed View)", "Right")
 _V.GhostSec:AddToggle({
-	Name = "Ghost Body Farm (Keep View)",
+	Name = "Ghost Body Farm (Fixed Camera)",
 	Flag = "GhostBodyFarm",
 	Default = false,
 	Callback = function(val)
 		getgenv().GhostBodyFarmEnabled = val
 		if not val then
 			_FN.stopGhostBodyFarm()
-			local cam = Workspace.CurrentCamera
-			local _, _, _, hum = getCharacterParts(LocalPlayer)
-			if cam and hum then
-				cam.CameraSubject = hum
-				cam.CameraType = Enum.CameraType.Custom
-			end
 		end
 	end,
 })
 _V.GhostSec:AddToggle({
-	Name = "Show 2nd Body Decoy",
+	Name = "Show Decoy At Fixed Spot",
 	Flag = "GhostDecoy",
 	Default = true,
 	Callback = function(val)
 		getgenv().GhostShowDecoy = val
-		if not val then
-			_V.destroyGhostDecoy()
-		end
+		if not val then _V.destroyGhostDecoy() end
 	end,
 })
 _V.GhostSec:AddToggle({
@@ -6214,10 +6496,19 @@ _V.GhostSec:AddToggle({
 	Callback = function(val) getgenv().GhostAutoFire = val end,
 })
 _V.GhostSec:AddSlider({
+	Name = "Ghost Fire Delay (s)",
+	Flag = "GhostFireDelay",
+	Min = 0.015,
+	Max = 0.30,
+	Default = 0.05,
+	Increment = 0.005,
+	Callback = function(val) getgenv().GhostFireDelay = val end,
+})
+_V.GhostSec:AddSlider({
 	Name = "Ghost Orbit Radius",
 	Flag = "GhostRadius",
-	Min = 1,
-	Max = 100,
+	Min = 2,
+	Max = 18,
 	Default = 7,
 	Increment = 0.5,
 	Callback = function(val) getgenv().GhostRadius = val end,
@@ -6225,41 +6516,34 @@ _V.GhostSec:AddSlider({
 _V.GhostSec:AddSlider({
 	Name = "Ghost Y Offset",
 	Flag = "GhostYOffset",
-	Min = -50,
-	Max = 60,
+	Min = -4,
+	Max = 10,
 	Default = 2,
 	Increment = 0.5,
 	Callback = function(val) getgenv().GhostYOffset = val end,
 })
-_V.GhostSec:AddLabel("View stays fixed while body farms")
 
-_V.AiFarmSec = _V.FarmTab:AddSection("AI Smart Farm", "Left")
+_V.AiFarmSec = _V.FarmTab:AddSection("AI Tactical Farm", "Right")
 _V.AiFarmSec:AddToggle({
 	Name = "AI Smart Tactical Farm",
 	Flag = "AiSmartFarm",
 	Default = false,
-	Callback = function(val)
-		getgenv().AiSmartFarmEnabled = val
-	end,
+	Callback = function(val) getgenv().AiSmartFarmEnabled = val end,
 })
 _V.AiFarmSec:AddToggle({
-	Name = "AI Smart Auto Fire",
+	Name = "AI Auto Fire",
 	Flag = "AiSmartAutoFire",
 	Default = true,
-	Callback = function(val)
-		getgenv().AiSmartAutoFire = val
-	end,
+	Callback = function(val) getgenv().AiSmartAutoFire = val end,
 })
 _V.AiFarmSec:AddSlider({
-	Name = "AI Retreat HP %",
+	Name = "AI Retreat HP (%)",
 	Flag = "AiSmartRetreatHp",
 	Min = 10,
-	Max = 80,
+	Max = 75,
 	Default = 35,
 	Increment = 5,
-	Callback = function(val)
-		getgenv().AiSmartRetreatHp = val
-	end,
+	Callback = function(val) getgenv().AiSmartRetreatHp = val end,
 })
 _V.AiFarmSec:AddSlider({
 	Name = "AI Engage Range",
@@ -6268,465 +6552,288 @@ _V.AiFarmSec:AddSlider({
 	Max = 300,
 	Default = 140,
 	Increment = 10,
-	Callback = function(val)
-		getgenv().AiSmartEngageRange = val
-	end,
+	Callback = function(val) getgenv().AiSmartEngageRange = val end,
 })
-_V.AiFarmSec:AddLabel("AI flanks, kites low HP, avoids deflect")
 
--- visuals タブ
-_V.VisSec = _V.VisualsTab:AddSection("Visuals & ESP", "Left")
-_V.VisSec:AddToggle({
-	Name = "Enemy ESP (Highlight)",
+-- 4. Visuals タブ
+_V.EspSec = _V.VisualTab:AddSection("Enemy ESP & Tracers", "Left")
+_V.EspSec:AddToggle({
+	Name = "Enemy ESP Highlight",
 	Flag = "EnemyESP",
 	Default = false,
 	Callback = function(val)
 		getgenv().ESPEnabled = val
-		_FN.updateESP()
+		if not val then _V.clearHighlights() end
 	end,
 })
-_V.VisSec:AddToggle({
-	Name = "Enemy Info (Name / HP / Dist / Wep)",
+_V.EspSec:AddToggle({
+	Name = "ESP Info Tag (Name/HP/Dist/Wep)",
 	Flag = "ESPInfo",
 	Default = true,
-	Callback = function(val)
-		getgenv().ESPInfoEnabled = val
-		_FN.updateESP()
-	end,
+	Callback = function(val) getgenv().ESPInfoEnabled = val end,
 })
-_V.VisSec:AddToggle({
+_V.EspSec:AddToggle({
 	Name = "ESP Show Name",
 	Flag = "ESPShowName",
 	Default = true,
 	Callback = function(val) getgenv().ESPShowName = val end,
 })
-_V.VisSec:AddToggle({
+_V.EspSec:AddToggle({
 	Name = "ESP Show Health",
 	Flag = "ESPShowHealth",
 	Default = true,
 	Callback = function(val) getgenv().ESPShowHealth = val end,
 })
-_V.VisSec:AddToggle({
+_V.EspSec:AddToggle({
 	Name = "ESP Show Distance",
 	Flag = "ESPShowDistance",
 	Default = true,
 	Callback = function(val) getgenv().ESPShowDistance = val end,
 })
-_V.VisSec:AddToggle({
+_V.EspSec:AddToggle({
 	Name = "ESP Show Weapon",
 	Flag = "ESPShowWeapon",
 	Default = true,
 	Callback = function(val) getgenv().ESPShowWeapon = val end,
 })
-_V.VisSec:AddDropdown({
+_V.EspSec:AddDropdown({
 	Name = "ESP Color Mode",
 	Flag = "ESPColorMode",
 	Values = { "Status", "Visibility" },
 	Default = "Status",
-	Callback = function(val) getgenv().ESPColorMode = tostring(val or "Status") end,
+	Callback = function(val) getgenv().ESPColorMode = val end,
 })
-_V.VisSec:AddSlider({
+_V.EspSec:AddSlider({
 	Name = "ESP Max Distance",
 	Flag = "ESPMaxDistance",
 	Min = 100,
-	Max = 5000,
+	Max = 3000,
 	Default = 1500,
 	Increment = 50,
 	Callback = function(val) getgenv().ESPMaxDistance = val end,
 })
-_V.VisSec:AddSlider({
+_V.EspSec:AddSlider({
 	Name = "ESP Text Size",
 	Flag = "ESPTextSize",
 	Min = 9,
-	Max = 24,
+	Max = 20,
 	Default = 12,
 	Increment = 1,
 	Callback = function(val) getgenv().ESPTextSize = val end,
 })
-_V.VisSec:AddToggle({
-	Name = "Enemy Tracers (Lines)",
+_V.EspSec:AddToggle({
+	Name = "Enemy Tracers",
 	Flag = "Tracers",
 	Default = false,
 	Callback = function(val)
 		getgenv().TracersEnabled = val
-		if not val then
-			_V.clearTracers()
-		end
-	end,
-})
-_V.VisSec:AddToggle({
-	Name = "Anti Flashbang",
-	Flag = "AntiFlash",
-	Default = false,
-	Callback = function(val)
-		getgenv().AntiFlashEnabled = val
-		_FN.applyAntiFlashAndSmoke()
-	end,
-})
-_V.VisSec:AddToggle({
-	Name = "Anti Smoke Screen",
-	Flag = "AntiSmoke",
-	Default = false,
-	Callback = function(val)
-		getgenv().AntiSmokeEnabled = val
-		_FN.applyAntiFlashAndSmoke()
-	end,
-})
-_V.VisSec:AddToggle({
-	Name = "Remove Camera Shake",
-	Flag = "RemoveCameraShake",
-	Default = false,
-	Callback = function(val)
-		getgenv().RemoveCameraShakeEnabled = val
-		_FN.applyCameraAndVisualMods()
-	end,
-})
-_V.VisSec:AddToggle({
-	Name = "Custom Camera FOV",
-	Flag = "CustomFovEnabled",
-	Default = false,
-	Callback = function(val)
-		getgenv().CustomFovEnabled = val
-		_FN.applyCameraAndVisualMods()
-	end,
-})
-_V.VisSec:AddSlider({
-	Name = "Camera FOV Value",
-	Flag = "CustomFovValue",
-	Min = 50,
-	Max = 120,
-	Default = 80,
-	Increment = 1,
-	Callback = function(val)
-		getgenv().CustomFovValue = val
-		_FN.applyCameraAndVisualMods()
-	end,
-})
-_V.VisSec:AddToggle({
-	Name = "Third Person Override",
-	Flag = "ThirdPersonEnabled",
-	Default = false,
-	Callback = function(val)
-		getgenv().ThirdPersonEnabled = val
-		_FN.applyCameraAndVisualMods()
-	end,
-})
-_V.VisSec:AddSlider({
-	Name = "Third Person Distance",
-	Flag = "ThirdPersonDistance",
-	Min = 3,
-	Max = 25,
-	Default = 8,
-	Increment = 0.5,
-	Callback = function(val)
-		getgenv().ThirdPersonDistance = val
-		_FN.applyCameraAndVisualMods()
+		if not val then _V.clearTracers() end
 	end,
 })
 
-_V.SkinChangerSec = _V.VisualsTab:AddSection("Skin Changer & Visuals", "Right")
-_V.SkinChangerSec:AddToggle({
-	Name = "Unlock All Cosmetics (Master)",
-	Flag = "SkinChangerMaster",
-	Default = true,
-	Callback = function(val)
-		getgenv().SkinChangerEnabled = val
-	end,
+_V.CamVisualSec = _V.VisualTab:AddSection("Camera / Anti-Debuff / Skybox", "Right")
+_V.CamVisualSec:AddToggle({
+	Name = "Anti-Flash",
+	Flag = "AntiFlash",
+	Default = false,
+	Callback = function(val) getgenv().AntiFlashEnabled = val end,
 })
-_V.SkinChangerSec:AddToggle({
-	Name = "Persist Skin Config",
-	Flag = "SkinChangerPersist",
-	Default = true,
-	Callback = function(val)
-		getgenv().SkinChangerPersist = val
-	end,
+_V.CamVisualSec:AddToggle({
+	Name = "Anti-Smoke",
+	Flag = "AntiSmoke",
+	Default = false,
+	Callback = function(val) getgenv().AntiSmokeEnabled = val end,
 })
-_V.SkinChangerSec:AddToggle({
-	Name = "Custom Finisher Override",
-	Flag = "SkinChangerFinisher",
-	Default = true,
-	Callback = function(val)
-		getgenv().SkinChangerFinisher = val
-	end,
+_V.CamVisualSec:AddToggle({
+	Name = "Remove Camera Shake",
+	Flag = "RemoveCameraShake",
+	Default = false,
+	Callback = function(val) getgenv().RemoveCameraShakeEnabled = val end,
 })
-_V.SkinChangerSec:AddToggle({
-	Name = "Profile Skin Display",
-	Flag = "SkinChangerProfile",
-	Default = true,
-	Callback = function(val)
-		getgenv().SkinChangerProfile = val
-	end,
+_V.CamVisualSec:AddToggle({
+	Name = "Custom FOV Enabled",
+	Flag = "CustomFovEnabled",
+	Default = false,
+	Callback = function(val) getgenv().CustomFovEnabled = val end,
 })
-_V.SkinChangerSec:AddToggle({
-	Name = "ViewModel Skin Swap (Auto)",
-	Flag = "ViewModelSkinSwap",
-	Default = true,
+_V.CamVisualSec:AddSlider({
+	Name = "Custom FOV Value",
+	Flag = "CustomFovValue",
+	Min = 40,
+	Max = 120,
+	Default = 80,
+	Increment = 1,
+	Callback = function(val) getgenv().CustomFovValue = val end,
+})
+_V.CamVisualSec:AddToggle({
+	Name = "Third Person Override",
+	Flag = "ThirdPersonEnabled",
+	Default = false,
+	Callback = function(val) getgenv().ThirdPersonEnabled = val end,
+})
+_V.CamVisualSec:AddSlider({
+	Name = "Third Person Distance",
+	Flag = "ThirdPersonDistance",
+	Min = 2,
+	Max = 30,
+	Default = 8,
+	Increment = 1,
+	Callback = function(val) getgenv().ThirdPersonDistance = val end,
+})
+_V.CamVisualSec:AddDropdown({
+	Name = "Skybox Preset",
+	Flag = "SelectedSkyboxPreset",
+	Values = _V.SKYBOX_PRESET_NAMES,
+	Default = "Default",
 	Callback = function(val)
-		getgenv().ViewModelSkinSwapEnabled = val
-		if val then
-			_FN.applyAllViewModelSkins()
+		getgenv().SelectedSkyboxPreset = val
+		if getgenv().SkyboxPresetEnabled then
+			_FN.applySkyboxPreset(val)
 		end
 	end,
 })
-_V.SkinChangerSec:AddButton({
-	Name = "Apply ViewModel Skins Now",
-	Callback = function()
-		getgenv().ViewModelSkinSwapEnabled = true
-		_FN.applyAllViewModelSkins()
-	end,
-})
-_V.SkinChangerSec:AddToggle({
-	Name = "Skybox Presets Enabled",
-	Flag = "SkyboxEnabled",
+_V.CamVisualSec:AddToggle({
+	Name = "Apply Skybox Preset",
+	Flag = "SkyboxPresetEnabled",
 	Default = false,
 	Callback = function(val)
 		getgenv().SkyboxPresetEnabled = val
 		if val then
-			_FN.updateSkyboxPreset()
+			_FN.applySkyboxPreset(getgenv().SelectedSkyboxPreset)
+		else
+			_FN.restoreSkyboxPreset()
 		end
-	end,
-})
-_V.SkinChangerSec:AddDropdown({
-	Name = "Skybox Preset",
-	Flag = "SkyboxPreset",
-	Values = _V.SKYBOX_PRESET_NAMES,
-	Default = "Default",
-	Callback = function(val)
-		getgenv().SelectedSkyboxPreset = tostring(val or "Default")
-		if getgenv().SkyboxPresetEnabled then
-			_FN.updateSkyboxPreset()
-		end
-	end,
-})
-_V.SkinChangerSec:AddButton({
-	Name = "Apply Skybox Now",
-	Callback = function()
-		getgenv().SkyboxPresetEnabled = true
-		_FN.updateSkyboxPreset()
 	end,
 })
 
--- character タブ
-_V.CharSec = _V.CharTab:AddSection("Character & Movement", "Left")
-_V.CharSec:AddToggle({
+-- 5. Movement タブ
+_V.MoveSec = _V.MoveTab:AddSection("Character Movement", "Left")
+_V.MoveSec:AddToggle({
 	Name = "Infinite Jump",
 	Flag = "InfiniteJump",
 	Default = false,
 	Callback = function(val) getgenv().InfiniteJumpEnabled = val end,
 })
-_V.CharSec:AddToggle({
+_V.MoveSec:AddToggle({
 	Name = "Auto Bhop",
 	Flag = "Bhop",
 	Default = false,
 	Callback = function(val) getgenv().BhopEnabled = val end,
 })
-_V.CharSec:AddToggle({
+_V.MoveSec:AddToggle({
 	Name = "NoClip",
 	Flag = "NoClip",
 	Default = false,
 	Callback = function(val)
 		getgenv().NoClipEnabled = val
-		if not val then
-			_V.restoreNoClip()
-		end
+		if not val then _V.restoreNoClip() end
 	end,
 })
-_V.CharSec:AddToggle({
+_V.MoveSec:AddToggle({
 	Name = "CFrame Walk",
 	Flag = "CFrameWalk",
 	Default = false,
 	Callback = function(val) getgenv().CFrameWalkEnabled = val end,
 })
-_V.CharSec:AddSlider({
-	Name = "CFrame Speed",
+_V.MoveSec:AddSlider({
+	Name = "CFrame Walk Speed",
 	Flag = "CFrameSpeed",
 	Min = 0.05,
-	Max = 5,
+	Max = 1.50,
 	Default = 0.25,
 	Increment = 0.05,
 	Callback = function(val) getgenv().CFrameWalkSpeed = val end,
 })
-_V.CharSec:AddToggle({
+_V.MoveSec:AddToggle({
 	Name = "Custom WalkSpeed",
 	Flag = "CustomWalkSpeed",
 	Default = false,
 	Callback = function(val) getgenv().WalkSpeedOverrideEnabled = val end,
 })
-_V.CharSec:AddSlider({
-	Name = "WalkSpeed",
+_V.MoveSec:AddSlider({
+	Name = "WalkSpeed Value",
 	Flag = "WalkSpeed",
-	Min = 8,
-	Max = 200,
+	Min = 16,
+	Max = 120,
 	Default = 16,
 	Increment = 1,
 	Callback = function(val) getgenv().WalkSpeedValue = val end,
 })
-_V.CharSec:AddToggle({
+_V.MoveSec:AddToggle({
 	Name = "Custom JumpPower",
 	Flag = "CustomJumpPower",
 	Default = false,
 	Callback = function(val) getgenv().JumpPowerOverrideEnabled = val end,
 })
-_V.CharSec:AddSlider({
-	Name = "JumpPower",
+_V.MoveSec:AddSlider({
+	Name = "JumpPower Value",
 	Flag = "JumpPower",
-	Min = 16,
-	Max = 250,
+	Min = 20,
+	Max = 180,
 	Default = 50,
-	Increment = 1,
+	Increment = 2,
 	Callback = function(val) getgenv().JumpPowerValue = val end,
 })
-_V.CharSec:AddSlider({
+_V.MoveSec:AddSlider({
 	Name = "Slide Speed Multiplier",
 	Flag = "SlideSpeedMultiplier",
 	Min = 1.0,
-	Max = 5.0,
+	Max = 3.0,
 	Default = 1.0,
-	Increment = 0.2,
+	Increment = 0.1,
 	Callback = function(val) getgenv().SlideSpeedMultiplier = val end,
 })
-_V.CharSec:AddSlider({
+_V.MoveSec:AddSlider({
 	Name = "Slide Duration Override (s)",
 	Flag = "SlideDurationOverride",
 	Min = 0.0,
-	Max = 5.0,
+	Max = 3.0,
 	Default = 0.0,
-	Increment = 0.2,
+	Increment = 0.1,
 	Callback = function(val) getgenv().SlideDurationOverride = val end,
 })
-_V.CharSec:AddToggle({
-	Name = "Directional Slide (Move Dir)",
-	Flag = "DirectionalSlideEnabled",
-	Default = false,
-	Callback = function(val) getgenv().DirectionalSlideEnabled = val end,
-})
-_V.CharSec:AddToggle({
-	Name = "Fly (WASD + Space/Ctrl)",
+_V.MoveSec:AddToggle({
+	Name = "Fly Mode (WASD + Space/Ctrl)",
 	Flag = "Fly",
 	Default = false,
 	Callback = function(val)
 		getgenv().FlyEnabled = val
-		if not val then
-			_V.stopFly()
-		end
+		if not val then _V.stopFly() end
 	end,
 })
-_V.CharSec:AddSlider({
+_V.MoveSec:AddSlider({
 	Name = "Fly Speed",
 	Flag = "FlySpeed",
-	Min = 10,
-	Max = 250,
+	Min = 20,
+	Max = 200,
 	Default = 60,
 	Increment = 5,
 	Callback = function(val) getgenv().FlySpeed = val end,
 })
-_V.CharSec:AddToggle({
-	Name = "Stack Body Parts (1 Spot)",
-	Flag = "StackBodyParts",
-	Default = false,
-	Callback = function(val) getgenv().StackBodyPartsEnabled = val end,
-})
-_V.CharSec:AddSlider({
-	Name = "Stack Parts Y Offset",
-	Flag = "StackPartsYOffset",
-	Min = -20,
-	Max = 20,
-	Default = 0,
-	Increment = 0.5,
-	Callback = function(val) getgenv().StackBodyPartsYOffset = val end,
-})
-_V.CharSec:AddToggle({
-	Name = "Bury Body Underground (Hide)",
-	Flag = "BuryBodyUnderground",
-	Default = false,
-	Callback = function(val)
-		getgenv().BuryBodyUndergroundEnabled = val
-		if not val then
-			_V.restoreBuriedBody()
-		end
-	end,
-})
-_V.CharSec:AddSlider({
-	Name = "Bury Depth (Down)",
-	Flag = "BuryDepth",
-	Min = 2,
-	Max = 60,
-	Default = 14,
-	Increment = 1,
-	Callback = function(val) getgenv().BuryDepth = val end,
-})
 
-_V.CounterSec = _V.CharTab:AddSection("Anti-Farm & Counters", "Right")
-_V.CounterSec:AddToggle({
-	Name = "Anti-Backstab / Knife",
-	Flag = "AntiBackstab",
-	Default = false,
-	Callback = function(val) getgenv().AntiBackstabEnabled = val end,
-})
-_V.CounterSec:AddSlider({
-	Name = "Knife Threat Range",
-	Flag = "KnifeRange",
-	Min = 5,
-	Max = 35,
-	Default = 12,
-	Increment = 1,
-	Callback = function(val) getgenv().AntiBackstabRange = val end,
-})
-_V.CounterSec:AddToggle({
-	Name = "Anti-Katana Deflect",
-	Flag = "AntiKatanaDeflect",
-	Default = false,
-	Callback = function(val) getgenv().AntiDeflectEnabled = val end,
-})
-_V.CounterSec:AddToggle({
-	Name = "Anti-Enemy AutoFarm",
-	Flag = "AntiEnemyFarm",
-	Default = false,
-	Callback = function(val) getgenv().AntiEnemyFarmEnabled = val end,
-})
-_V.CounterSec:AddToggle({
-	Name = "Dodge on Enemy Shot",
-	Flag = "DodgeOnShot",
-	Default = false,
-	Callback = function(val)
-		getgenv().EnemyShotReturnEnabled = val
-		if not val then
-			ST.dodgeRestoreActive = false
-			ST.dodgeSavedCFrame = nil
-		end
-	end,
-})
-_V.CounterSec:AddSlider({
-	Name = "Shot Return Time (s)",
-	Flag = "ShotReturnTime",
-	Min = 0.1,
-	Max = 3.0,
-	Default = 0.45,
-	Increment = 0.05,
-	Callback = function(val) getgenv().EnemyShotReturnDuration = val end,
-})
-_V.CounterSec:AddToggle({
+_V.BodyModSec = _V.MoveTab:AddSection("Body Mod & Spinbot", "Right")
+_V.BodyModSec:AddToggle({
 	Name = "Body Angle Tilt",
 	Flag = "BodyAngleTilt",
 	Default = false,
 	Callback = function(val) getgenv().BodyAngleEnabled = val end,
 })
-_V.CounterSec:AddSlider({
-	Name = "Body Tilt Angle",
+_V.BodyModSec:AddSlider({
+	Name = "Body Tilt Angle (Deg)",
 	Flag = "BodyTiltAngle",
 	Min = -90,
 	Max = 90,
 	Default = 35,
-	Increment = 1,
+	Increment = 5,
 	Callback = function(val) getgenv().BodyTiltDeg = val end,
 })
-_V.CounterSec:AddToggle({
-	Name = "Spinbot / Anti-Aim",
+_V.BodyModSec:AddToggle({
+	Name = "Spinbot",
 	Flag = "Spinbot",
 	Default = false,
 	Callback = function(val) getgenv().SpinbotEnabled = val end,
 })
-_V.CounterSec:AddSlider({
+_V.BodyModSec:AddSlider({
 	Name = "Spinbot Speed",
 	Flag = "SpinbotSpeed",
 	Min = 1,
@@ -6735,75 +6842,75 @@ _V.CounterSec:AddSlider({
 	Increment = 1,
 	Callback = function(val) getgenv().SpinbotSpeed = val end,
 })
+_V.BodyModSec:AddToggle({
+	Name = "Stack Body Parts",
+	Flag = "StackBodyParts",
+	Default = false,
+	Callback = function(val) getgenv().StackBodyPartsEnabled = val end,
+})
+_V.BodyModSec:AddToggle({
+	Name = "Bury Body Underground",
+	Flag = "BuryBodyUnderground",
+	Default = false,
+	Callback = function(val)
+		getgenv().BuryBodyUndergroundEnabled = val
+		if not val then _V.restoreBuriedBody() end
+	end,
+})
+_V.BodyModSec:AddSlider({
+	Name = "Bury Depth (Studs)",
+	Flag = "BuryDepth",
+	Min = 4,
+	Max = 35,
+	Default = 14,
+	Increment = 1,
+	Callback = function(val) getgenv().BuryDepth = val end,
+})
+_V.BodyModSec:AddDropdown({
+	Name = "Device / Airplane Mode",
+	Flag = "DeviceSpoofMode",
+	Values = { "None", "Mobile", "Console", "Desktop", "Airplane" },
+	Default = "None",
+	Callback = function(val) _FN.applyDeviceSpoof(val) end,
+})
+_V.BodyModSec:AddSlider({
+	Name = "Airplane Speed",
+	Flag = "AirplaneSpeed",
+	Min = 40,
+	Max = 220,
+	Default = 95,
+	Increment = 5,
+	Callback = function(val) getgenv().AirplaneSpeed = val end,
+})
 
--- misc タブ
-_V.MiscLeftSec = _V.MiscTab:AddSection("Emote & Server", "Left")
-_V.MiscLeftSec:AddToggle({
-	Name = "Loop Emote",
-	Flag = "LoopEmote",
-	Default = false,
-	Callback = function(val)
-		getgenv().LoopEmoteEnabled = val
-		if not val then
-			_FN.stopEmote()
-		end
-	end,
-})
-_V.MiscLeftSec:AddTextbox({
-	Name = "Emote Animation ID",
-	Flag = "EmoteId",
-	Default = "507771019",
+-- 6. Misc タブ
+_V.AllySec = _V.MiscTab:AddSection("Ally Protection & Guards", "Left")
+_V.allyStatusLabel = _V.AllySec:AddLabel(_FN.getCustomAllySummaryText())
+_V.AllySec:AddTextbox({
+	Name = "Add / Remove Ally Name",
+	Default = "",
 	TextDisappear = false,
-	Callback = function(val)
-		getgenv().EmoteAssetId = tostring(val or "")
-		if getgenv().LoopEmoteEnabled then
-			_FN.stopEmote()
+	Callback = function(txt)
+		if tostring(txt or "") ~= "" then
+			_FN.toggleCustomAlly(txt)
+			_FN.refreshAllyStatusLabel()
 		end
 	end,
 })
-_V.MiscLeftSec:AddToggle({
-	Name = "Require In-Match",
-	Flag = "RequireInMatch",
-	Default = false,
-	Callback = function(val) _V.MATCH_CONFIG.RequireInMatch = val end,
-})
-_V.MiscLeftSec:AddToggle({
+_V.AllySec:AddToggle({
 	Name = "Strict Ally Protection",
 	Flag = "StrictAllyProtection",
 	Default = true,
 	Callback = function(val) getgenv().StrictAllyProtection = val end,
 })
-_V.MiscLeftSec:AddTextbox({
-	Name = "Add/Remove Ally Name (Any #)",
-	Flag = "CustomAllyInput",
-	Default = "",
-	TextDisappear = true,
-	Callback = function(val)
-		local trimmed = string.gsub(tostring(val or ""), "^%s*(.-)%s*$", "%1")
-		if trimmed ~= "" then
-			local added, key = _FN.toggleCustomAlly(trimmed)
-			_FN.refreshAllyStatusLabel()
-			_V.setConfigStatus((added and "Added ally: " or "Removed ally: ") .. key)
-		end
-	end,
-})
-_V.allyStatusLabel = _V.MiscLeftSec:AddLabel(_FN.getCustomAllySummaryText())
-_V.MiscLeftSec:AddButton({
-	Name = "Clear Custom Ally List",
-	Callback = function()
-		getgenv().CustomAllyNames = {}
-		_FN.refreshAllyStatusLabel()
-		_V.setConfigStatus("Cleared custom ally list")
-	end,
-})
-_V.MiscLeftSec:AddToggle({
-	Name = "Lobby & Spawn SafeGuard",
+_V.AllySec:AddToggle({
+	Name = "Lobby Safe Guard",
 	Flag = "LobbySafeGuard",
 	Default = true,
 	Callback = function(val) getgenv().LobbySafeGuardEnabled = val end,
 })
-_V.MiscLeftSec:AddSlider({
-	Name = "Spawn Grace Seconds",
+_V.AllySec:AddSlider({
+	Name = "Spawn Grace Time (s)",
 	Flag = "SpawnGraceSeconds",
 	Min = 0,
 	Max = 10,
@@ -6811,171 +6918,113 @@ _V.MiscLeftSec:AddSlider({
 	Increment = 0.5,
 	Callback = function(val) getgenv().SpawnGraceSeconds = val end,
 })
-_V.MiscLeftSec:AddToggle({
-	Name = "Auto Pause Farm in Lobby",
+_V.AllySec:AddToggle({
+	Name = "Auto Pause Farm In Lobby",
 	Flag = "AutoPauseFarmInLobby",
 	Default = true,
 	Callback = function(val) getgenv().AutoPauseFarmInLobby = val end,
 })
-_V.MiscLeftSec:AddToggle({
-	Name = "Map / Spawn Jump Guard",
+_V.AllySec:AddToggle({
+	Name = "Spawn Map Teleport Guard",
 	Flag = "SpawnMapTeleportGuard",
 	Default = true,
 	Callback = function(val) getgenv().SpawnMapTeleportGuard = val end,
 })
-_V.MiscLeftSec:AddToggle({
-	Name = "Block Young/Small Char",
-	Flag = "BlockYoungOrSmallChar",
-	Default = false,
-	Callback = function(val)
-		getgenv().BlockYoungOrSmallChar = val
-		if val and _FN.isCharacterTooYoungOrSmall() then
-			_V.pauseCombatAndFarmForLobbyOrSpawn()
-		end
-	end,
-})
-_V.MiscLeftSec:AddToggle({
-	Name = "Cheat Pause Key Toggle",
-	Flag = "CheatKeyToggleEnabled",
-	Default = true,
-	Callback = function(val) getgenv().CheatKeyToggleEnabled = val end,
-})
-_V.MiscLeftSec:AddTextbox({
-	Name = "Pause Key (e.g. F6, F7, G)",
-	Flag = "CheatToggleKeyName",
-	Default = "F6",
-	TextDisappear = false,
-	Callback = function(val)
-		local cleaned = string.gsub(tostring(val or "F6"), "^%s*(.-)%s*$", "%1")
-		if cleaned == "" then cleaned = "F6" end
-		getgenv().CheatToggleKeyName = cleaned
-		_V.setConfigStatus("Pause Key set: " .. cleaned)
-	end,
-})
-_V.MiscLeftSec:AddButton({
-	Name = "Pause / Resume All Cheats Now",
-	Callback = function()
-		_FN.toggleCheatMasterByKey()
-	end,
-})
-_V.MiscLeftSec:AddButton({
-	Name = "ENABLE ALL FEATURES NOW",
-	Callback = function()
-		if _FN.enableAllHubFeatures() then
-			_V.setConfigStatus("ALL FEATURES ENABLED")
-		else
-			_V.setConfigStatus("Blocked by Young/Small guard")
-		end
-	end,
-})
-_V.MiscLeftSec:AddDropdown({
-	Name = "Device / Plane Mode",
-	Flag = "DeviceSpoofMode",
-	Values = { "None", "Mobile", "Console", "Desktop", "Airplane" },
-	Default = "None",
-	Callback = function(val) _FN.applyDeviceSpoof(val) end,
-})
-_V.MiscLeftSec:AddToggle({
-	Name = "Airplane Flight Assist",
-	Flag = "AirplaneFlightAssist",
-	Default = true,
-	Callback = function(val)
-		getgenv().AirplaneFlightAssist = val
-		if not val then _FN.stopAirplaneMode() end
-	end,
-})
-_V.MiscLeftSec:AddSlider({
-	Name = "Airplane Speed",
-	Flag = "AirplaneSpeed",
-	Min = 30,
-	Max = 250,
-	Default = 95,
-	Increment = 5,
-	Callback = function(val) getgenv().AirplaneSpeed = val end,
-})
-_V.MiscLeftSec:AddButton({
-	Name = "Server Hop",
-	Callback = _FN.hopServer,
-})
-
-_V.AntiBanSec = _V.MiscTab:AddSection("Anti-Ban Protection", "Right")
-_V.AntiBanSec:AddToggle({
-	Name = "Anti-Ban Shield (Kick/AC)",
+_V.AllySec:AddToggle({
+	Name = "Anti-Ban Protection",
 	Flag = "AntiBan",
 	Default = false,
-	Callback = function(val)
-		getgenv().AntiBanEnabled = val
-		_FN.setupAntiBanHooks()
-		if val then
-			_FN.updateAntiBanSafeClamp()
-			_V.setConfigStatus("Anti-Ban Shield ON")
-		else
-			_V.setConfigStatus("Anti-Ban Shield OFF")
-		end
-	end,
+	Callback = function(val) getgenv().AntiBanEnabled = val end,
 })
-_V.AntiBanSec:AddToggle({
-	Name = "Safe Limit Clamp (Anti-Detect)",
+_V.AllySec:AddToggle({
+	Name = "Anti-Ban Safe Clamp",
 	Flag = "AntiBanSafeMode",
 	Default = true,
-	Callback = function(val)
-		getgenv().AntiBanSafeMode = val
-		if val and getgenv().AntiBanEnabled then
-			_FN.updateAntiBanSafeClamp()
+	Callback = function(val) getgenv().AntiBanSafeMode = val end,
+})
+
+_V.CfgSec = _V.MiscTab:AddSection("Config & Utilities", "Right")
+_V.configStatusLabel = _V.CfgSec:AddLabel("Status: Ready")
+_V.CfgSec:AddTextbox({
+	Name = "Config Slot Name",
+	Default = "default",
+	TextDisappear = false,
+	Callback = function(txt)
+		if tostring(txt or "") ~= "" then
+			getgenv().ConfigSlotName = txt
 		end
 	end,
 })
-_V.AntiBanSec:AddToggle({
-	Name = "Block Forced Teleport",
-	Flag = "AntiBanBlockTeleport",
+_V.CfgSec:AddButton({
+	Name = "Save Config",
+	Callback = function() _FN.saveConfig(getgenv().ConfigSlotName) end,
+})
+_V.CfgSec:AddButton({
+	Name = "Load Config",
+	Callback = function() _FN.loadConfig(getgenv().ConfigSlotName) end,
+})
+_V.CfgSec:AddButton({
+	Name = "Delete Config",
+	Callback = function() _FN.deleteConfig(getgenv().ConfigSlotName) end,
+})
+_V.CfgSec:AddTextbox({
+	Name = "Pause/Resume Key (Default F6)",
+	Default = "F6",
+	TextDisappear = false,
+	Callback = function(txt)
+		if tostring(txt or "") ~= "" then
+			getgenv().CheatToggleKeyName = string.upper(tostring(txt))
+		end
+	end,
+})
+_V.CfgSec:AddButton({
+	Name = "Toggle Pause / Resume Now",
+	Callback = function() _FN.toggleCheatMasterByKey() end,
+})
+_V.CfgSec:AddButton({
+	Name = "Enable All Hub Features",
+	Callback = function() _FN.enableAllHubFeatures() end,
+})
+_V.CfgSec:AddTextbox({
+	Name = "Loop Emote Asset ID",
+	Default = "507771019",
+	TextDisappear = false,
+	Callback = function(txt)
+		if tostring(txt or "") ~= "" then
+			getgenv().EmoteAssetId = txt
+		end
+	end,
+})
+_V.CfgSec:AddToggle({
+	Name = "Loop Emote",
+	Flag = "LoopEmote",
 	Default = false,
 	Callback = function(val)
-		getgenv().AntiBanBlockTeleport = val
+		getgenv().LoopEmoteEnabled = val
+		if not val then _FN.stopEmote() end
 	end,
 })
-_V.AntiBanSec:AddLabel("Blocks Kick & flags suspicious remotes")
-
-_V.ConfigSec = _V.MiscTab:AddSection("Config Save / Load", "Right")
-_V.ConfigSec:AddTextbox({
-	Name = "Config Slot Name",
-	Flag = "ConfigSlot",
-	Default = "default",
-	TextDisappear = false,
-	Callback = function(val)
-		getgenv().ConfigSlotName = tostring(val or "default")
-	end,
+_V.CfgSec:AddButton({
+	Name = "Server Hop",
+	Callback = function() _FN.hopServer() end,
 })
-_V.ConfigSec:AddButton({
-	Name = "Save Config",
-	Callback = function()
-		_FN.saveConfig(getgenv().ConfigSlotName)
-	end,
-})
-_V.ConfigSec:AddButton({
-	Name = "Load Config",
-	Callback = function()
-		_FN.loadConfig(getgenv().ConfigSlotName)
-	end,
-})
-_V.ConfigSec:AddButton({
-	Name = "Delete Config",
-	Callback = function()
-		_FN.deleteConfig(getgenv().ConfigSlotName)
-	end,
-})
-_V.configStatusLabel = _V.ConfigSec:AddLabel("Status: Ready")
 
 -- =====================================================================
--- 入力・キャラクター・メインループ
+-- 入力・キャラクター復活・メインループ接続
 -- =====================================================================
 UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if gameProcessed then
+		return
+	end
+
 	if input.KeyCode == Enum.KeyCode.RightShift then
 		_FN.toggleHubVisibility()
 		return
 	end
-	if not gameProcessed and getgenv().CheatKeyToggleEnabled then
-		local targetKey = _FN.resolveKeyCodeFromName(getgenv().CheatToggleKeyName)
-		if input.KeyCode == targetKey then
+
+	if getgenv().CheatKeyToggleEnabled then
+		local toggleKey = _FN.resolveKeyCodeFromName(getgenv().CheatToggleKeyName)
+		if input.KeyCode == toggleKey then
 			_FN.toggleCheatMasterByKey()
 			return
 		end
@@ -6983,15 +7032,14 @@ UserInputService.InputBegan:Connect(function(input, gameProcessed)
 
 	if input.UserInputType == Enum.UserInputType.MouseButton1 then
 		ST.isMouseHeld = true
-		if getgenv().AutoFarmHighLockOnClick and _V.isMatchActive() and not (getgenv().LobbySafeGuardEnabled ~= false and _FN.isInSpawnGracePeriod()) then
-			-- クリック時高所ロック補助
-		end
 	elseif input.UserInputType == Enum.UserInputType.MouseButton2 then
 		ST.isRightMouseHeld = true
-	elseif input.KeyCode == Enum.KeyCode.Space and getgenv().InfiniteJumpEnabled and _V.isMatchActive() then
-		local _, _, _, humanoid = getCharacterParts(LocalPlayer)
-		if humanoid and humanoid.Health > 0 then
-			humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+	elseif input.KeyCode == Enum.KeyCode.Space then
+		if getgenv().InfiniteJumpEnabled and _V.isMatchActive() then
+			local _, _, _, humanoid = getCharacterParts(LocalPlayer)
+			if humanoid and humanoid.Health > 0 then
+				humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
+			end
 		end
 	end
 end)
@@ -7004,135 +7052,76 @@ UserInputService.InputEnded:Connect(function(input)
 	end
 end)
 
-_FN.bindCharacter = function(char)
-	if not char then
-		return
-	end
+LocalPlayer.CharacterAdded:Connect(function(char)
 	_V.lastSpawnClock = os.clock()
+	_V.lastMapJumpClock = 0
 	_V.lastObservedHrpPos = nil
-	ST.underBackSavedCFrame = nil
-	ST.underBackLockedTarget = nil
-	ST.dodgeRestoreActive = false
-	ST.dodgeSavedCFrame = nil
-	_V.buriedSavedHrpCf = nil
-	_V.ghostAnchorCFrame = nil
-
-	local hum = char:FindFirstChildOfClass("Humanoid") or char:WaitForChild("Humanoid", 5)
-	if hum then
-		hum.Died:Connect(function()
-			_V.pauseCombatAndFarmForLobbyOrSpawn()
-		end)
-		hum.StateChanged:Connect(function(_, newState)
-			if newState == Enum.HumanoidStateType.Dead then
-				_V.pauseCombatAndFarmForLobbyOrSpawn()
-			end
-		end)
+	_V.currentMatchStartCFrame = nil
+	_V.pauseCombatAndFarmForLobbyOrSpawn()
+	_FN.stopEmote()
+	table.clear(_V.savedCollide)
+	task.wait(0.25)
+	_FN.installMechanicsControllerHooks()
+	local _, hrp = getCharacterPartsFromModel(char)
+	if hrp and not _FN.isLobbyTeamOrState() then
+		_V.lastKnownSafeFloorPos = hrp.Position
+		_V.lastKnownSafeCFrame = hrp.CFrame
+		_V.currentMatchStartCFrame = hrp.CFrame
 	end
-
-	task.defer(function()
-		local hrp = char:FindFirstChild("HumanoidRootPart")
-		if hrp and not _FN.isLobbyTeamOrState() then
-			_V.currentMatchStartCFrame = hrp.CFrame
-			_V.lastKnownSafeFloorPos = hrp.Position
-			_V.lastKnownSafeCFrame = hrp.CFrame
-		end
-	end)
-
-	char.ChildAdded:Connect(function(child)
-		if child:IsA("Tool") and getgenv().GunModEnabled and _V.isMatchActive() then
-			_FN.applyGunModsToTool(child)
-		end
-	end)
-end
-
-if LocalPlayer.Character then
-	_FN.bindCharacter(LocalPlayer.Character)
-end
-LocalPlayer.CharacterAdded:Connect(_FN.bindCharacter)
-
-_V.lastEspUpdate = 0
-_V.lastDirectionSlideClock = 0
+	if getgenv().AutoFarmEnabled and _V.isMatchActive() and not ST.autoFarmActive then
+		_V.startAutoFarmLoop()
+	end
+end)
 
 RunService.RenderStepped:Connect(function(dt)
-	if getgenv().CheatPausedByKey then
-		_FN.updateFovCircle()
-		return
-	end
-
 	_FN.updateSpawnAndMapTransitionTracker()
 	_FN.updateSafeFloorCache()
 	_FN.preventFallOrVoidDeath(_V.lastKnownSafeFloorPos)
 
-	if getgenv().BlockYoungOrSmallChar and _FN.isCharacterTooYoungOrSmall() then
-		_V.pauseCombatAndFarmForLobbyOrSpawn()
-		_FN.updateFovCircle()
+	if getgenv().CheatPausedByKey or not _FN.canUseAnyFeature() then
+		_V.clearHighlights()
+		_V.clearTracers()
 		return
 	end
 
-	if getgenv().AutoPauseFarmInLobby ~= false and _FN.isLobbyTeamOrState() then
-		_V.pauseCombatAndFarmForLobbyOrSpawn()
-	end
-
-	if getgenv().AutoFarmEnabled and _V.isMatchActive() and not ST.autoFarmActive and not (getgenv().LobbySafeGuardEnabled ~= false and _FN.isInSpawnGracePeriod()) then
-		_V.startAutoFarmLoop()
-	end
-
 	_FN.updateAntiBanSafeClamp()
-	_FN.installMechanicsControllerHooks()
 	_FN.applyCameraAndVisualMods()
 	_FN.applyAntiFlashAndSmoke()
+	_FN.installMechanicsControllerHooks()
+	_FN.applyMovementOverrides()
 	_FN.updateFovCircle()
+	_FN.updateESP()
+	_FN.updateTracers()
+	_FN.updateHeadSizeExpand()
 	_FN.updateEnemyFarmTracker(dt)
-	_FN.updateAntiBackstab()
-	_FN.updateEnemyShotReturn()
-	_FN.updateUnderBackHold()
+	_FN.updateVoidSpam()
 	_FN.updateGhostBodyFarm(dt)
 	_FN.updateAiSmartFarm(dt)
+	_FN.updateUnderBackHold()
+	_FN.updateEnemyShotReturn()
+	_FN.updateAntiBackstab()
+	_FN.updateSilentHitAutoShoot()
+	_FN.updateAutoShoot()
+	_FN.applyBodyAngle()
+	_FN.applySpinbot(dt)
 	_FN.updateStackBodyParts()
 	_FN.updateBuryBodyUnderground()
 	_FN.updateAirplaneMode()
-	_FN.updateHeadSizeExpand()
+	_FN.updateLoopEmote()
 
-	-- Directional Slide（test.txt方式）
-	if getgenv().DirectionalSlideEnabled and _V.isMatchActive() then
-		local now = os.clock()
-		if now - _V.lastDirectionSlideClock >= 0.03 then
-			_V.lastDirectionSlideClock = now
-			local mc = GameRefs.MechanicsController
-			local _, hrp = getCharacterParts(LocalPlayer)
-			if type(mc) == "table" and mc.IsSliding and hrp then
-				local f = mc.LocalFighter
-				if type(f) == "table" and type(f.GetMoveVector) == "function" then
-					local ok, mv = pcall(f.GetMoveVector, f, true, true, hrp.CFrame.LookVector)
-					if ok and typeof(mv) == "Vector3" then
-						local flat = Vector3.new(mv.X, 0, mv.Z)
-						if flat.Magnitude > 0.05 then
-							local dir = flat.Unit
-							hrp.CFrame = CFrame.lookAt(hrp.Position, hrp.Position + dir)
-							if mc._sliding_velocity and mc._sliding_velocity.Parent then
-								local curV = mc._sliding_velocity.Velocity
-								local spd = math.max(Vector3.new(curV.X, 0, curV.Z).Magnitude, 16)
-								mc._sliding_velocity.Velocity = dir * spd + Vector3.new(0, curV.Y, 0)
-							end
-						end
-					end
-				end
+	if getgenv().NoClipEnabled and _V.isMatchActive() then
+		_FN.applyNoClip()
+	end
+
+	if getgenv().CFrameWalkEnabled and _V.isMatchActive() then
+		local _, hrp, _, humanoid = getCharacterParts(LocalPlayer)
+		if hrp and humanoid and humanoid.Health > 0 and humanoid.MoveDirection.Magnitude > 0.01 then
+			local speed = tonumber(getgenv().CFrameWalkSpeed) or 0.25
+			local step = humanoid.MoveDirection.Unit * speed
+			local nextPos = hrp.Position + step
+			if not _FN.isPositionNearHazard(nextPos, 5.5) then
+				hrp.CFrame = hrp.CFrame + step
 			end
-		end
-	end
-
-	local now = os.clock()
-	if now - _V.lastEspUpdate >= 0.08 then
-		_V.lastEspUpdate = now
-		_FN.updateESP()
-		_FN.updateTracers()
-	end
-
-	if getgenv().CFrameWalkEnabled and _V.isMatchActive() and not ST.dodgeRestoreActive then
-		local char, hrp, _, humanoid = getCharacterParts(LocalPlayer)
-		if char and hrp and humanoid and humanoid.Health > 0 and humanoid.MoveDirection.Magnitude > 0.01 then
-			local stepDist = tonumber(getgenv().CFrameWalkSpeed) or 0.25
-			hrp.CFrame = hrp.CFrame + (humanoid.MoveDirection.Unit * stepDist)
 		end
 	end
 
@@ -7143,37 +7132,33 @@ RunService.RenderStepped:Connect(function(dt)
 		end
 	end
 
-	if getgenv().NoClipEnabled and _V.isMatchActive() then
-		_FN.applyNoClip()
-	else
-		_V.restoreNoClip()
-	end
-
-	_FN.updateFly()
-	_FN.applyBodyAngle()
-	_FN.applySpinbot(dt)
-	_FN.applyMovementOverrides()
-	_FN.updateLoopEmote()
-	_FN.updateSilentHitAutoShoot()
-	_FN.updateAutoShoot()
-
-	if getgenv().AimbotEnabled and ST.isMouseHeld and _V.isMatchActive() and not ST.dodgeRestoreActive then
-		local camera = Workspace.CurrentCamera
+	if getgenv().AimbotEnabled and ST.isMouseHeld and _V.isMatchActive() then
 		local targetPart = _FN.getAimbotTarget()
-		if camera and targetPart then
-			local aimPos = targetPart.Position
-			local camPos = camera.CFrame.Position
-			local targetCFrame = CFrame.new(camPos, aimPos)
-
-			if tostring(getgenv().AimbotMode) == "MimicRotation" and type(GameRefs.CameraController) == "table" and type(GameRefs.CameraController.MimicRotation) == "function" then
-				local alpha = math.clamp(tonumber(getgenv().Smoothness) or 0.6, 0.05, 1)
-				local rot = camera.CFrame.Rotation:Lerp(targetCFrame.Rotation, alpha)
-				pcall(GameRefs.CameraController.MimicRotation, GameRefs.CameraController, rot)
+		local camera = Workspace.CurrentCamera
+		local _, myHrp = getCharacterParts(LocalPlayer)
+		if targetPart and camera then
+			local smooth = math.clamp(tonumber(getgenv().Smoothness) or 0.6, 0.05, 1.0)
+			if tostring(getgenv().AimbotMode) == "MimicRotation" and myHrp then
+				local lookPos = Vector3.new(targetPart.Position.X, myHrp.Position.Y, targetPart.Position.Z)
+				myHrp.CFrame = myHrp.CFrame:Lerp(CFrame.lookAt(myHrp.Position, lookPos), smooth)
 			else
-				local rawSmooth = tonumber(getgenv().Smoothness) or 0.6
-				local alpha = math.clamp(1 - (rawSmooth * 0.85), 0.05, 1)
-				camera.CFrame = camera.CFrame:Lerp(targetCFrame, alpha)
+				local targetCf = CFrame.new(camera.CFrame.Position, targetPart.Position)
+				camera.CFrame = camera.CFrame:Lerp(targetCf, smooth)
 			end
 		end
+	end
+end)
+
+task.spawn(function()
+	task.wait(0.8)
+	_FN.installMechanicsControllerHooks()
+	local _, hrp = getCharacterParts(LocalPlayer)
+	if hrp and not _FN.isLobbyTeamOrState() then
+		_V.lastKnownSafeFloorPos = hrp.Position
+		_V.lastKnownSafeCFrame = hrp.CFrame
+		_V.currentMatchStartCFrame = hrp.CFrame
+	end
+	if getgenv().AutoFarmEnabled and _V.isMatchActive() and not ST.autoFarmActive then
+		_V.startAutoFarmLoop()
 	end
 end)
