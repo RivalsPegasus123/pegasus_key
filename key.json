@@ -1,13 +1,5 @@
 {
-  "keys": {
-    "PEGASUS-BUYER-001": {
-      "expires": "2027-01-16 23:59:59"
-    },
-    "PEGASUS-BUYER-002": {
-      "expires": "2027-02-01 23:59:59"
-    },
-    "KEY-79006B2F7A396ECA": {
-      "expires": "2027-01-16 07:29:08"
-    }
-  }
+  "obfuscated": true,
+  "alg": "xor-b64",
+  "payload": "OGoqKz42fW4zawMaFAQQBxZ5HR4cHBFlcX52Z2UvaiwrLzo3JiFnbn15dWt0ZXF/anRpdHp6aWpqf3ZrZylzaRUcBAkSGxRoHQERDAFyY3VxcH8vfS49KSo6JD1lf31meHtkcmN3bmJ0dG14f2x6cnR3ZThzdgMMCnJkfHNicxZtDXIYcHF3CwQEfW4zazYnIywxNzZ2ZWl3aXF/bH52aG5iaHlkZWF8eWJ9diJnZxIGEWx6dwdnbQsKYxlrcHoQAxEdaX8iYS05Pi43Oidqc3FtY3d1f3Rmcnp9eXN/e3twf2psajQuIg=="
 }
